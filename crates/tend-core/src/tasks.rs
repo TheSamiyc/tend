@@ -1,0 +1,414 @@
+use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+
+use crate::time::{format, is_date_only, now_stamp, parse};
+use crate::{recurrence, Error, Result, Store};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct List {
+    pub id: String,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Task {
+    pub id: String,
+    pub list_id: Option<String>,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub notes: String,
+    /// `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+    pub due: Option<String>,
+    /// 0 none, 1 low, 2 medium, 3 high.
+    pub priority: u8,
+    /// iCalendar RRULE. Completing a repeating task moves it to its next date.
+    pub rrule: Option<String>,
+    pub completed_at: Option<String>,
+    pub tags: Vec<String>,
+    pub created_at: String,
+}
+
+/// The editable fields of a task. Used for both create and update.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskInput {
+    pub title: String,
+    pub notes: String,
+    pub list_id: Option<String>,
+    pub parent_id: Option<String>,
+    pub due: Option<String>,
+    pub priority: u8,
+    pub rrule: Option<String>,
+    pub tags: Vec<String>,
+}
+
+fn empty_to_none(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+impl TaskInput {
+    fn clean(mut self) -> Result<Self> {
+        self.title = self.title.trim().to_string();
+        if self.title.is_empty() {
+            return Err(Error::Invalid("task title is empty".into()));
+        }
+        self.list_id = empty_to_none(self.list_id);
+        self.parent_id = empty_to_none(self.parent_id);
+        self.due = empty_to_none(self.due);
+        self.rrule = empty_to_none(self.rrule);
+        if let Some(d) = &self.due {
+            let dt = parse(d)?;
+            self.due = Some(format(dt, is_date_only(d)));
+        }
+        if let Some(r) = &self.rrule {
+            recurrence::validate(r)?;
+            if self.due.is_none() {
+                return Err(Error::Invalid("a repeating task needs a due date".into()));
+            }
+        }
+        self.priority = self.priority.min(3);
+        let mut tags: Vec<String> = self
+            .tags
+            .iter()
+            .map(|t| t.trim().trim_start_matches('#').to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        self.tags = tags;
+        Ok(self)
+    }
+}
+
+const TASK_COLS: &str =
+    "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at";
+
+fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get(0)?,
+        list_id: r.get(1)?,
+        parent_id: r.get(2)?,
+        title: r.get(3)?,
+        notes: r.get(4)?,
+        due: r.get(5)?,
+        priority: r.get(6)?,
+        rrule: r.get(7)?,
+        completed_at: r.get(8)?,
+        created_at: r.get(9)?,
+        tags: Vec::new(),
+    })
+}
+
+impl Store {
+    // ---- lists ----
+
+    pub fn lists(&self) -> Result<Vec<List>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, name, color FROM lists WHERE deleted = 0 ORDER BY position, created_at",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(List { id: r.get(0)?, name: r.get(1)?, color: r.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn create_list(&self, name: &str) -> Result<List> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid("list name is empty".into()));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = now_stamp();
+        let pos: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM lists", [], |r| r.get(0))?;
+        self.conn.execute(
+            "INSERT INTO lists (id, name, position, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, name, pos, now],
+        )?;
+        Ok(List { id, name: name.to_string(), color: None })
+    }
+
+    pub fn rename_list(&self, id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid("list name is empty".into()));
+        }
+        let n = self.conn.execute(
+            "UPDATE lists SET name = ?2, updated_at = ?3 WHERE id = ?1 AND deleted = 0",
+            params![id, name, now_stamp()],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("list {id}")));
+        }
+        Ok(())
+    }
+
+    /// Delete a list and every task in it.
+    pub fn delete_list(&self, id: &str) -> Result<()> {
+        let now = now_stamp();
+        self.conn.execute(
+            "UPDATE lists SET deleted = 1, updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        self.conn.execute(
+            "UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE list_id = ?1",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+
+    // ---- tasks ----
+
+    fn fill_tags(&self, tasks: &mut [Task]) -> Result<()> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT tag FROM task_tags WHERE task_id = ?1 ORDER BY tag")?;
+        for t in tasks.iter_mut() {
+            t.tags = st
+                .query_map([&t.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        Ok(())
+    }
+
+    fn query_tasks(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {TASK_COLS} FROM tasks WHERE deleted = 0 AND ({where_sql}) \
+             ORDER BY completed_at IS NOT NULL, due IS NULL, due, priority DESC, position, created_at"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let mut tasks: Vec<Task> = st
+            .query_map(args, task_from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        self.fill_tags(&mut tasks)?;
+        Ok(tasks)
+    }
+
+    /// Tasks in a list (or every task when `list_id` is `None`), subtasks
+    /// included. The caller builds the tree from `parent_id`.
+    pub fn tasks(&self, list_id: Option<&str>, include_completed: bool) -> Result<Vec<Task>> {
+        let done = if include_completed { "1" } else { "completed_at IS NULL" };
+        match list_id {
+            Some(l) => self.query_tasks(&format!("list_id = ?1 AND {done}"), &[&l]),
+            None => self.query_tasks(done, &[]),
+        }
+    }
+
+    /// Open tasks carrying a tag.
+    pub fn tasks_with_tag(&self, tag: &str) -> Result<Vec<Task>> {
+        self.query_tasks(
+            "completed_at IS NULL AND id IN (SELECT task_id FROM task_tags WHERE tag = ?1)",
+            &[&tag.to_lowercase()],
+        )
+    }
+
+    /// Open tasks due in `[from, to)`, for the calendar and the Today view.
+    pub fn tasks_due_between(&self, from: &str, to: &str) -> Result<Vec<Task>> {
+        // Keep the caller's precision: "2026-12-20" sorts before "2026-12-20T09:00".
+        let from = format(parse(from)?, is_date_only(from));
+        let to = format(parse(to)?, is_date_only(to));
+        self.query_tasks("completed_at IS NULL AND due IS NOT NULL AND due >= ?1 AND due < ?2", &[&from, &to])
+    }
+
+    pub fn task(&self, id: &str) -> Result<Task> {
+        let mut t = self
+            .conn
+            .query_row(
+                &format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1 AND deleted = 0"),
+                [id],
+                task_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("task {id}")))?;
+        self.fill_tags(std::slice::from_mut(&mut t))?;
+        Ok(t)
+    }
+
+    pub fn all_tags(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT tag FROM task_tags JOIN tasks ON tasks.id = task_id \
+             WHERE tasks.deleted = 0 ORDER BY tag",
+        )?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn set_tags(&self, id: &str, tags: &[String]) -> Result<()> {
+        self.conn.execute("DELETE FROM task_tags WHERE task_id = ?1", [id])?;
+        for tag in tags {
+            self.conn
+                .execute("INSERT INTO task_tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
+        }
+        Ok(())
+    }
+
+    fn check_parent(&self, input: &mut TaskInput, self_id: Option<&str>) -> Result<()> {
+        if let Some(pid) = input.parent_id.clone() {
+            if Some(pid.as_str()) == self_id {
+                return Err(Error::Invalid("a task cannot be its own subtask".into()));
+            }
+            let parent = self.task(&pid)?;
+            if parent.parent_id.is_some() {
+                return Err(Error::Invalid("subtasks can only go one level deep".into()));
+            }
+            // Subtasks always live in their parent's list.
+            input.list_id = parent.list_id;
+        }
+        Ok(())
+    }
+
+    pub fn create_task(&self, input: TaskInput) -> Result<Task> {
+        let mut input = input.clean()?;
+        self.check_parent(&mut input, None)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = now_stamp();
+        self.conn.execute(
+            "INSERT INTO tasks (id, list_id, parent_id, title, notes, due, priority, rrule, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![id, input.list_id, input.parent_id, input.title, input.notes, input.due, input.priority, input.rrule, now],
+        )?;
+        self.set_tags(&id, &input.tags)?;
+        self.task(&id)
+    }
+
+    pub fn update_task(&self, id: &str, input: TaskInput) -> Result<Task> {
+        let mut input = input.clean()?;
+        self.check_parent(&mut input, Some(id))?;
+        let n = self.conn.execute(
+            "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, due = ?6, \
+             priority = ?7, rrule = ?8, updated_at = ?9 WHERE id = ?1 AND deleted = 0",
+            params![id, input.list_id, input.parent_id, input.title, input.notes, input.due, input.priority, input.rrule, now_stamp()],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("task {id}")));
+        }
+        // Keep subtasks in the same list as their parent.
+        self.conn.execute(
+            "UPDATE tasks SET list_id = ?2 WHERE parent_id = ?1",
+            params![id, input.list_id],
+        )?;
+        self.set_tags(id, &input.tags)?;
+        self.task(id)
+    }
+
+    pub fn delete_task(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE id = ?1 OR parent_id = ?1",
+            params![id, now_stamp()],
+        )?;
+        Ok(())
+    }
+
+    /// Mark a task done. A repeating task instead moves to its next due date
+    /// and its subtasks are reopened; if the series has ended it is completed.
+    pub fn complete_task(&self, id: &str) -> Result<Task> {
+        let t = self.task(id)?;
+        let now = now_stamp();
+        if let (Some(rule), Some(due)) = (&t.rrule, &t.due) {
+            let due_dt = parse(due)?;
+            // Skip past dates so an overdue daily task lands on today or later.
+            let today = crate::time::today().and_time(chrono::NaiveTime::MIN);
+            let after = std::cmp::max(due_dt, today - chrono::Duration::seconds(1));
+            if let Some(next) = recurrence::next_after(rule, due_dt, after)? {
+                self.conn.execute(
+                    "UPDATE tasks SET due = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![id, format(next, is_date_only(due)), now],
+                )?;
+                self.conn.execute(
+                    "UPDATE tasks SET completed_at = NULL, updated_at = ?2 WHERE parent_id = ?1",
+                    params![id, now],
+                )?;
+                return self.task(id);
+            }
+        }
+        self.conn.execute(
+            "UPDATE tasks SET completed_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        self.task(id)
+    }
+
+    pub fn reopen_task(&self, id: &str) -> Result<Task> {
+        self.conn.execute(
+            "UPDATE tasks SET completed_at = NULL, updated_at = ?2 WHERE id = ?1",
+            params![id, now_stamp()],
+        )?;
+        self.task(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(title: &str) -> TaskInput {
+        TaskInput { title: title.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn create_update_tags_and_lists() {
+        let s = Store::open_in_memory().unwrap();
+        let list = s.create_list("Home").unwrap();
+        let t = s
+            .create_task(TaskInput {
+                list_id: Some(list.id.clone()),
+                tags: vec!["#Errands".into(), "errands".into(), " ".into()],
+                due: Some("2026-12-20".into()),
+                priority: 9,
+                ..input("Buy milk")
+            })
+            .unwrap();
+        assert_eq!(t.tags, vec!["errands"]);
+        assert_eq!(t.priority, 3);
+        assert_eq!(s.tasks(Some(&list.id), false).unwrap().len(), 1);
+        assert_eq!(s.tasks_with_tag("errands").unwrap().len(), 1);
+        assert_eq!(s.tasks_due_between("2026-12-20", "2026-12-21").unwrap().len(), 1);
+        let t = s.update_task(&t.id, TaskInput { tags: vec![], ..input("Buy oat milk") }).unwrap();
+        assert_eq!(t.title, "Buy oat milk");
+        assert!(t.list_id.is_none());
+        assert!(s.all_tags().unwrap().is_empty());
+        s.delete_list(&list.id).unwrap();
+        assert!(s.lists().unwrap().is_empty());
+        assert!(s.create_task(input("  ")).is_err());
+    }
+
+    #[test]
+    fn subtasks_follow_parent() {
+        let s = Store::open_in_memory().unwrap();
+        let list = s.create_list("Work").unwrap();
+        let p = s.create_task(TaskInput { list_id: Some(list.id.clone()), ..input("Ship") }).unwrap();
+        let c = s.create_task(TaskInput { parent_id: Some(p.id.clone()), ..input("Write tests") }).unwrap();
+        assert_eq!(c.list_id.as_deref(), Some(list.id.as_str()));
+        assert!(s.create_task(TaskInput { parent_id: Some(c.id.clone()), ..input("Too deep") }).is_err());
+        s.delete_task(&p.id).unwrap();
+        assert!(s.task(&c.id).is_err());
+    }
+
+    #[test]
+    fn repeating_task_advances() {
+        let s = Store::open_in_memory().unwrap();
+        let future = crate::time::today() + chrono::Duration::days(3);
+        let due = future.format("%Y-%m-%d").to_string();
+        let t = s
+            .create_task(TaskInput { due: Some(due), rrule: Some("FREQ=WEEKLY".into()), ..input("Bins") })
+            .unwrap();
+        let sub = s.create_task(TaskInput { parent_id: Some(t.id.clone()), ..input("Recycling") }).unwrap();
+        s.complete_task(&sub.id).unwrap();
+        let t = s.complete_task(&t.id).unwrap();
+        assert!(t.completed_at.is_none());
+        assert_eq!(t.due.unwrap(), (future + chrono::Duration::days(7)).format("%Y-%m-%d").to_string());
+        assert!(s.task(&sub.id).unwrap().completed_at.is_none());
+        assert!(s.create_task(TaskInput { rrule: Some("FREQ=DAILY".into()), ..input("No due") }).is_err());
+    }
+
+    #[test]
+    fn plain_task_completes_and_reopens() {
+        let s = Store::open_in_memory().unwrap();
+        let t = s.create_task(input("Call mum")).unwrap();
+        assert!(s.complete_task(&t.id).unwrap().completed_at.is_some());
+        assert!(s.tasks(None, false).unwrap().is_empty());
+        assert!(s.reopen_task(&t.id).unwrap().completed_at.is_none());
+    }
+}

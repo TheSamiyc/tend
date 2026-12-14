@@ -1,0 +1,260 @@
+import { api, CalEvent, Occurrence, Task } from "./api";
+import {
+  addDays, attempt, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek, toast, ymd,
+} from "./dom";
+import { refresh } from "./main";
+import { editTask } from "./tasks";
+
+type Mode = "month" | "week" | "day";
+let mode: Mode = "month";
+let cursor = startOfDay(new Date());
+
+const HOUR_PX = 48;
+
+function range(): [Date, Date] {
+  if (mode === "day") return [cursor, addDays(cursor, 1)];
+  if (mode === "week") {
+    const s = startOfWeek(cursor);
+    return [s, addDays(s, 7)];
+  }
+  const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+  const s = startOfWeek(first);
+  return [s, addDays(s, 42)];
+}
+
+function title(): string {
+  if (mode === "month") return cursor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  if (mode === "day") return cursor.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const [s, e] = range();
+  const end = addDays(e, -1);
+  const fmt = (d: Date) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${fmt(s)} – ${fmt(end)}, ${end.getFullYear()}`;
+}
+
+function step(dir: number) {
+  if (mode === "month") cursor = new Date(cursor.getFullYear(), cursor.getMonth() + dir, 1);
+  else cursor = addDays(cursor, dir * (mode === "week" ? 7 : 1));
+  refresh();
+}
+
+/** Does an occurrence touch the given day? All-day ends are exclusive. */
+function onDay(o: Occurrence, day: Date): boolean {
+  const s = parseLocal(o.start);
+  const e = parseLocal(o.end);
+  const next = addDays(day, 1);
+  return s < next && (e > day || (e.getTime() === s.getTime() && s >= day));
+}
+
+const timeLabel = (s: string) =>
+  parseLocal(s).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+export async function editEvent(ev: CalEvent | null, day?: Date, hour?: number) {
+  const allDay = ev?.all_day ?? hour === undefined;
+  const startDt = ev ? parseLocal(ev.start) : new Date((day ?? cursor).getFullYear(), (day ?? cursor).getMonth(), (day ?? cursor).getDate(), hour ?? 9);
+  let endDt = ev?.end ? parseLocal(ev.end) : new Date(startDt.getTime() + (allDay ? 86400000 : 3600000));
+  if (allDay) endDt = addDays(endDt, -1); // show the inclusive last day
+  const hm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
+  const allDayBox = h("input", { type: "checkbox", name: "all_day", checked: allDay });
+  const startTime = h("input", { name: "start_time", type: "time", value: hm(startDt) });
+  const endTime = h("input", { name: "end_time", type: "time", value: hm(endDt) });
+  const syncTimes = () => { startTime.disabled = endTime.disabled = allDayBox.checked; };
+  allDayBox.addEventListener("change", syncTimes);
+  syncTimes();
+
+  let removed = false;
+  const del = ev
+    ? h("button", { type: "button", class: "danger", onclick: () => {
+        removed = true;
+        (document.querySelector("dialog .ghost") as HTMLButtonElement).click();
+      } }, ev.rrule ? "Delete series" : "Delete")
+    : undefined;
+
+  const data = await dialog(ev ? "Edit event" : "New event", [
+    field("Title", h("input", { name: "title", required: true, value: ev?.title ?? "" })),
+    h("label", { class: "check" }, allDayBox, h("span", {}, "All day")),
+    h("div", { class: "row" },
+      field("Starts", h("input", { name: "start_date", type: "date", required: true, value: ymd(startDt) })), field("", startTime)),
+    h("div", { class: "row" },
+      field("Ends", h("input", { name: "end_date", type: "date", required: true, value: ymd(endDt) })), field("", endTime)),
+    field("Repeat", repeatSelect("rrule", ev?.rrule ?? null)),
+    field("Location", h("input", { name: "location", value: ev?.location ?? "" })),
+    field("Notes", h("textarea", { name: "notes", rows: 3 }, ev?.notes ?? "")),
+  ], ev ? "Save" : "Add", del);
+
+  if (removed && ev) {
+    await attempt(() => api.eventDelete(ev.id));
+    return refresh();
+  }
+  if (!data) return;
+  const isAllDay = data.get("all_day") === "on";
+  const sd = String(data.get("start_date"));
+  const ed = String(data.get("end_date"));
+  const input = {
+    title: String(data.get("title")),
+    notes: String(data.get("notes") ?? ""),
+    location: String(data.get("location") ?? ""),
+    all_day: isAllDay,
+    start: isAllDay ? sd : `${sd}T${startTime.value || "09:00"}`,
+    end: isAllDay ? ymd(addDays(parseLocal(ed), 1)) : `${ed}T${endTime.value || "10:00"}`,
+    rrule: String(data.get("rrule") ?? "") || null,
+  };
+  const ok = await attempt(() => (ev ? api.eventUpdate(ev.id, input) : api.eventCreate(input)));
+  if (ok) await refresh();
+}
+
+function chip(o: Occurrence): HTMLElement {
+  return h("button", {
+    class: `cal-item${o.event.all_day ? " all-day" : ""}`,
+    title: o.event.title,
+    onclick: (e: Event) => { e.stopPropagation(); editEvent(o.event); },
+  }, o.event.all_day ? "" : h("time", {}, timeLabel(o.start)), o.event.title);
+}
+
+function taskChip(t: Task): HTMLElement {
+  return h("button", {
+    class: "cal-item task-item",
+    title: t.title,
+    onclick: (e: Event) => { e.stopPropagation(); editTask(t); },
+  }, "☐ ", t.title);
+}
+
+function monthView(occ: Occurrence[], tasks: Task[]): HTMLElement {
+  const [start] = range();
+  const today = ymd(new Date());
+  const days = Array.from({ length: 42 }, (_, i) => addDays(start, i));
+  const MAX = 3;
+  return h("div", { class: "month" },
+    ...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => h("div", { class: "dow" }, d)),
+    ...days.map((day) => {
+      const key = ymd(day);
+      const items = [
+        ...occ.filter((o) => onDay(o, day)).map(chip),
+        ...tasks.filter((t) => t.due?.slice(0, 10) === key).map(taskChip),
+      ];
+      return h("div", {
+        class: `cell${day.getMonth() !== cursor.getMonth() ? " other" : ""}${key === today ? " today" : ""}`,
+        onclick: () => editEvent(null, day),
+      },
+        h("button", { class: "daynum", onclick: (e: Event) => { e.stopPropagation(); cursor = day; mode = "day"; refresh(); } }, String(day.getDate())),
+        ...items.slice(0, MAX),
+        items.length > MAX
+          ? h("button", { class: "more", onclick: (e: Event) => { e.stopPropagation(); cursor = day; mode = "day"; refresh(); } }, `+${items.length - MAX} more`)
+          : null,
+      );
+    }),
+  );
+}
+
+/** Place timed events side by side when they overlap. */
+function layout(items: Occurrence[], day: Date) {
+  const placed: { o: Occurrence; top: number; height: number; lane: number; lanes: number }[] = [];
+  const sorted = [...items].sort((a, b) => a.start.localeCompare(b.start));
+  let group: typeof placed = [];
+  let groupEnd = -1;
+  const flush = () => {
+    const lanes = Math.max(1, ...group.map((g) => g.lane + 1));
+    group.forEach((g) => (g.lanes = lanes));
+    group = [];
+  };
+  for (const o of sorted) {
+    const s = Math.max(0, (parseLocal(o.start).getTime() - day.getTime()) / 60000);
+    const e = Math.min(1440, (parseLocal(o.end).getTime() - day.getTime()) / 60000);
+    if (s >= groupEnd) { flush(); groupEnd = -1; }
+    const used = new Set(group.filter((g) => g.top + g.height > (s / 60) * HOUR_PX).map((g) => g.lane));
+    let lane = 0;
+    while (used.has(lane)) lane++;
+    const p = { o, top: (s / 60) * HOUR_PX, height: Math.max(20, ((e - s) / 60) * HOUR_PX), lane, lanes: 1 };
+    placed.push(p);
+    group.push(p);
+    groupEnd = Math.max(groupEnd, e);
+  }
+  flush();
+  return placed;
+}
+
+function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
+  const today = ymd(new Date());
+  const head = h("div", { class: "grid-head", style: `--days:${days.length}` },
+    h("div", {}),
+    ...days.map((d) => h("button", {
+      class: `grid-day${ymd(d) === today ? " today" : ""}`,
+      onclick: () => { cursor = d; mode = "day"; refresh(); },
+    }, d.toLocaleDateString(undefined, { weekday: "short", day: "numeric" }))),
+  );
+  const allDay = h("div", { class: "grid-allday", style: `--days:${days.length}` },
+    h("div", { class: "gutter-label" }, "all day"),
+    ...days.map((d) => h("div", { class: "allday-cell", onclick: () => editEvent(null, d) },
+      ...occ.filter((o) => o.event.all_day && onDay(o, d)).map(chip),
+      ...tasks.filter((t) => t.due?.slice(0, 10) === ymd(d)).map(taskChip),
+    )),
+  );
+  const hours = Array.from({ length: 24 }, (_, i) => i);
+  const body = h("div", { class: "grid-body", style: `--days:${days.length}; --hour:${HOUR_PX}px` },
+    h("div", { class: "gutter" }, ...hours.map((hr) =>
+      h("div", { class: "hour-label" }, hr === 0 ? "" : new Date(2000, 0, 1, hr).toLocaleTimeString(undefined, { hour: "numeric" })))),
+    ...days.map((d) => {
+      const col = h("div", { class: "day-col", onclick: (e: Event) => {
+        const y = (e as MouseEvent).offsetY;
+        editEvent(null, d, Math.floor(y / HOUR_PX));
+      } });
+      const timed = occ.filter((o) => !o.event.all_day && onDay(o, d));
+      for (const p of layout(timed, d)) {
+        const el = chip(p.o);
+        el.classList.add("timed");
+        el.style.top = `${p.top}px`;
+        el.style.height = `${p.height}px`;
+        el.style.left = `calc(${(p.lane / p.lanes) * 100}% + 2px)`;
+        el.style.width = `calc(${100 / p.lanes}% - 4px)`;
+        col.append(el);
+      }
+      if (ymd(d) === today) {
+        const now = new Date();
+        col.append(h("div", { class: "now-line", style: `top:${((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR_PX}px` }));
+      }
+      return col;
+    }),
+  );
+  const scroller = h("div", { class: "grid-scroll" }, body);
+  // Start scrolled to 7 AM.
+  requestAnimationFrame(() => (scroller.scrollTop = 7 * HOUR_PX));
+  return h("div", { class: "time-grid" }, head, allDay, scroller);
+}
+
+async function importIcs() {
+  const input = h("input", { type: "file", accept: ".ics,text/calendar" });
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const r = await attempt(async () => api.importIcs(await file.text()));
+    if (r) {
+      toast(`Imported ${r.added} new, updated ${r.updated}${r.skipped ? `, skipped ${r.skipped}` : ""}.`);
+      await refresh();
+    }
+  });
+  input.click();
+}
+
+export async function renderCalendar(main: HTMLElement) {
+  const [from, to] = range();
+  const [occ, tasks] = await Promise.all([
+    api.eventsBetween(ymd(from), ymd(to)),
+    api.tasksDueBetween(ymd(from), ymd(to)),
+  ]);
+  const modeBtn = (m: Mode, label: string) =>
+    h("button", { class: mode === m ? "active" : "", onclick: () => { mode = m; refresh(); } }, label);
+
+  const header = h("header", { class: "view-header cal-header" },
+    h("h1", {}, title()),
+    h("div", { class: "header-actions" },
+      h("button", { class: "ghost", "aria-label": "Previous", onclick: () => step(-1) }, "‹"),
+      h("button", { class: "ghost", onclick: () => { cursor = startOfDay(new Date()); refresh(); } }, "Today"),
+      h("button", { class: "ghost", "aria-label": "Next", onclick: () => step(1) }, "›"),
+      h("div", { class: "segmented" }, modeBtn("day", "Day"), modeBtn("week", "Week"), modeBtn("month", "Month")),
+      h("button", { class: "ghost", onclick: importIcs }, "Import .ics"),
+      h("button", { class: "primary", onclick: () => editEvent(null, cursor, 9) }, "New event"),
+    ),
+  );
+  const days = mode === "day" ? [cursor] : Array.from({ length: 7 }, (_, i) => addDays(range()[0], i));
+  main.replaceChildren(header, mode === "month" ? monthView(occ, tasks) : timeGrid(occ, tasks, days));
+}

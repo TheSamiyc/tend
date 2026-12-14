@@ -1,0 +1,211 @@
+import { api, Task, taskToInput } from "./api";
+import {
+  addDays, attempt, dialog, field, friendlyDue, h, isOverdue, repeatLabel, repeatSelect, startOfDay, ymd,
+} from "./dom";
+import { lists, refresh } from "./main";
+
+export type TaskFilter =
+  | { kind: "today" }
+  | { kind: "upcoming" }
+  | { kind: "all" }
+  | { kind: "list"; id: string }
+  | { kind: "tag"; tag: string };
+
+const PRIORITIES = ["None", "Low", "Medium", "High"];
+
+let showCompleted = false;
+/** Keep typing in quick-add after adding a task. */
+let refocusQuickAdd = false;
+
+/**
+ * Quick-add syntax: "Pay rent #home !2 ^2026-12-31" gives tags, a priority
+ * (!1 to !3) and a due date (^today, ^tomorrow or ^YYYY-MM-DD).
+ */
+export function parseQuickAdd(text: string): { title: string; tags: string[]; priority: number; due: string | null } {
+  const tags: string[] = [];
+  let priority = 0;
+  let due = null as string | null;
+  const words = text.split(/\s+/).filter((w) => {
+    if (/^#\S+$/.test(w)) { tags.push(w.slice(1)); return false; }
+    if (/^![0-3]$/.test(w)) { priority = Number(w.slice(1)); return false; }
+    const m = /^\^(\S+)$/.exec(w);
+    if (m) {
+      const v = m[1].toLowerCase();
+      if (v === "today") due = ymd(new Date());
+      else if (v === "tomorrow") due = ymd(addDays(new Date(), 1));
+      else if (/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(v)) due = m[1];
+      else return true;
+      return false;
+    }
+    return true;
+  });
+  return { title: words.join(" "), tags, priority, due };
+}
+
+async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[] }> {
+  const today = startOfDay(new Date());
+  switch (filter.kind) {
+    case "today": {
+      // Overdue and due today.
+      const tasks = await api.tasksDueBetween("1970-01-01", ymd(addDays(today, 1)));
+      return { title: "Today", tasks };
+    }
+    case "upcoming":
+      return { title: "Upcoming", tasks: await api.tasksDueBetween(ymd(addDays(today, 1)), ymd(addDays(today, 15))) };
+    case "all":
+      return { title: "All tasks", tasks: await api.tasks(null, showCompleted) };
+    case "list":
+      return {
+        title: lists().find((l) => l.id === filter.id)?.name ?? "List",
+        tasks: await api.tasks(filter.id, showCompleted),
+      };
+    case "tag":
+      return { title: `#${filter.tag}`, tasks: await api.tasksWithTag(filter.tag) };
+  }
+}
+
+export async function editTask(task: Task | null, defaults: Partial<Task> = {}) {
+  const t = task ?? ({ title: "", notes: "", tags: [], priority: 0, due: null, rrule: null, list_id: null, parent_id: null, ...defaults } as Task);
+  const dueVal = t.due ?? "";
+  const hasTime = dueVal.includes("T");
+  const title = h("input", { name: "title", required: true, value: t.title });
+  const date = h("input", { name: "date", type: "date", value: dueVal.slice(0, 10) });
+  const time = h("input", { name: "time", type: "time", value: hasTime ? dueVal.slice(11, 16) : "" });
+  const list = h("select", { name: "list", disabled: !!t.parent_id },
+    h("option", { value: "" }, "No list"),
+    ...lists().map((l) => h("option", { value: l.id, selected: l.id === t.list_id }, l.name)));
+  const priority = h("select", { name: "priority" },
+    ...PRIORITIES.map((p, i) => h("option", { value: String(i), selected: i === t.priority }, p)));
+  const tags = h("input", { name: "tags", value: t.tags.join(", "), placeholder: "home, errands" });
+  const notes = h("textarea", { name: "notes", rows: 4 }, t.notes);
+  let removed = false;
+  const del = task
+    ? h("button", { type: "button", class: "danger", onclick: () => {
+        removed = true;
+        (document.querySelector("dialog .ghost") as HTMLButtonElement).click();
+      } }, "Delete")
+    : undefined;
+
+  const data = await dialog(task ? "Edit task" : t.parent_id ? "New subtask" : "New task", [
+    field("Title", title),
+    h("div", { class: "row" }, field("Due date", date), field("Time (optional)", time)),
+    h("div", { class: "row" }, field("Repeat", repeatSelect("rrule", t.rrule)), field("Priority", priority)),
+    h("div", { class: "row" }, field("List", list), field("Tags", tags)),
+    field("Notes", notes),
+  ], task ? "Save" : "Add", del);
+
+  if (removed && task) {
+    await attempt(() => api.taskDelete(task.id));
+    return refresh();
+  }
+  if (!data) return;
+  const d = String(data.get("date") ?? "");
+  const tm = String(data.get("time") ?? "");
+  const input = {
+    ...(task ? taskToInput(task) : { parent_id: t.parent_id }),
+    title: String(data.get("title")),
+    notes: String(data.get("notes") ?? ""),
+    due: d ? (tm ? `${d}T${tm}` : d) : null,
+    rrule: String(data.get("rrule") ?? "") || null,
+    priority: Number(data.get("priority") ?? 0),
+    list_id: t.parent_id ? t.list_id : String(data.get("list") ?? "") || null,
+    tags: String(data.get("tags") ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  };
+  const ok = await attempt(() => (task ? api.taskUpdate(task.id, input) : api.taskCreate(input)));
+  if (ok) await refresh();
+}
+
+function taskRow(t: Task, children: Task[]): HTMLElement {
+  const done = !!t.completed_at;
+  const box = h("input", {
+    type: "checkbox",
+    checked: done,
+    "aria-label": `Complete ${t.title}`,
+    onchange: async () => {
+      await attempt(() => (done ? api.taskReopen(t.id) : api.taskComplete(t.id)));
+      await refresh();
+    },
+  });
+  const meta = [
+    t.due ? h("span", { class: `chip${!done && isOverdue(t.due) ? " overdue" : ""}` }, friendlyDue(t.due)) : null,
+    t.rrule ? h("span", { class: "chip", title: t.rrule }, "↻ " + repeatLabel(t.rrule)) : null,
+    ...t.tags.map((tag) => h("span", { class: "chip tag" }, `#${tag}`)),
+    children.length ? h("span", { class: "chip" }, `${children.filter((c) => c.completed_at).length}/${children.length}`) : null,
+  ].filter(Boolean) as HTMLElement[];
+
+  return h("li", { class: `task p${t.priority}${done ? " done" : ""}` },
+    h("div", { class: "task-main" },
+      box,
+      h("button", { class: "task-body", onclick: () => editTask(t) },
+        h("span", { class: "task-title" }, t.title),
+        meta.length ? h("span", { class: "task-meta" }, ...meta) : null,
+      ),
+      !t.parent_id
+        ? h("button", { class: "icon subtle", title: "Add subtask", "aria-label": "Add subtask", onclick: () => editTask(null, { parent_id: t.id, list_id: t.list_id }) }, "+")
+        : null,
+    ),
+    children.length ? h("ul", { class: "subtasks" }, ...children.map((c) => taskRow(c, []))) : null,
+  );
+}
+
+export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
+  const { title, tasks } = await load(filter);
+  const byParent = new Map<string, Task[]>();
+  for (const t of tasks) if (t.parent_id) byParent.set(t.parent_id, [...(byParent.get(t.parent_id) ?? []), t]);
+  const ids = new Set(tasks.map((t) => t.id));
+  // Subtasks whose parent isn't shown (e.g. a due subtask in Today) appear on their own.
+  const roots = tasks.filter((t) => !t.parent_id || !ids.has(t.parent_id));
+
+  const quick = h("input", {
+    class: "quick-add",
+    placeholder: "Add a task   (#tag  !1-3 priority  ^tomorrow)",
+    "aria-label": "Add a task",
+  });
+  const form = h("form", { class: "quick-form", onsubmit: async (e: Event) => {
+    e.preventDefault();
+    const q = parseQuickAdd(quick.value.trim());
+    if (!q.title) return;
+    if (!q.due && filter.kind === "today") q.due = ymd(new Date());
+    const ok = await attempt(() => api.taskCreate({
+      ...q,
+      list_id: filter.kind === "list" ? filter.id : null,
+      tags: filter.kind === "tag" ? [...q.tags, filter.tag] : q.tags,
+    }));
+    if (ok) {
+      refocusQuickAdd = true;
+      await refresh();
+    }
+  } }, quick);
+
+  const canShowDone = filter.kind === "all" || filter.kind === "list";
+  const header = h("header", { class: "view-header" },
+    h("h1", {}, title),
+    filter.kind === "list" ? h("div", { class: "header-actions" },
+      h("button", { class: "ghost", onclick: async () => {
+        const name = h("input", { name: "name", required: true, value: title });
+        const data = await dialog("Rename list", [field("Name", name)]);
+        if (data) { await attempt(() => api.listRename(filter.id, String(data.get("name")))); await refresh(); }
+      } }, "Rename"),
+      h("button", { class: "ghost danger", onclick: async () => {
+        if (!confirm(`Delete the list "${title}" and its tasks?`)) return;
+        await attempt(() => api.listDelete(filter.id));
+        await refresh();
+      } }, "Delete"),
+    ) : null,
+    canShowDone ? h("label", { class: "check small" },
+      h("input", { type: "checkbox", checked: showCompleted, onchange: async () => { showCompleted = !showCompleted; await refresh(); } }),
+      h("span", {}, "Show completed")) : null,
+  );
+
+  main.replaceChildren(
+    header,
+    form,
+    roots.length
+      ? h("ul", { class: "task-list" }, ...roots.map((t) => taskRow(t, byParent.get(t.id) ?? [])))
+      : h("p", { class: "empty" }, filter.kind === "today" ? "Nothing due today." : "No tasks here yet."),
+  );
+  if (refocusQuickAdd) {
+    refocusQuickAdd = false;
+    quick.focus();
+  }
+}

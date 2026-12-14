@@ -1,0 +1,126 @@
+// Typed wrappers around the Rust commands in src-tauri/src/lib.rs.
+import { invoke } from "@tauri-apps/api/core";
+
+export type SyncMode = "local" | "synced";
+
+export interface Profile {
+  id: string;
+  name: string;
+  color: string;
+  sync: SyncMode;
+  sync_folder: string | null;
+  claude_access: boolean;
+}
+
+export interface ProfilesView {
+  active: string;
+  profiles: Profile[];
+}
+
+export interface List {
+  id: string;
+  name: string;
+  color: string | null;
+}
+
+export interface Task {
+  id: string;
+  list_id: string | null;
+  parent_id: string | null;
+  title: string;
+  notes: string;
+  due: string | null;
+  priority: number;
+  rrule: string | null;
+  completed_at: string | null;
+  tags: string[];
+  created_at: string;
+}
+
+export interface TaskInput {
+  title: string;
+  notes?: string;
+  list_id?: string | null;
+  parent_id?: string | null;
+  due?: string | null;
+  priority?: number;
+  rrule?: string | null;
+  tags?: string[];
+}
+
+export interface CalEvent {
+  id: string;
+  title: string;
+  notes: string;
+  location: string;
+  start: string;
+  end: string | null;
+  all_day: boolean;
+  rrule: string | null;
+  ics_uid: string | null;
+}
+
+export interface EventInput {
+  title: string;
+  notes?: string;
+  location?: string;
+  start: string;
+  end?: string | null;
+  all_day?: boolean;
+  rrule?: string | null;
+}
+
+export interface Occurrence {
+  event: CalEvent;
+  start: string;
+  end: string;
+}
+
+export interface ImportSummary {
+  added: number;
+  updated: number;
+  skipped: number;
+}
+
+export const api = {
+  profiles: () => invoke<ProfilesView>("profiles"),
+  profileCreate: (name: string, sync: SyncMode) => invoke<Profile>("profile_create", { name, sync }),
+  profileUpdate: (profile: Profile) => invoke<Profile>("profile_update", { profile }),
+  profileSwitch: (id: string) => invoke<ProfilesView>("profile_switch", { id }),
+  profileDelete: (id: string) => invoke<ProfilesView>("profile_delete", { id }),
+
+  lists: () => invoke<List[]>("lists"),
+  listCreate: (name: string) => invoke<List>("list_create", { name }),
+  listRename: (id: string, name: string) => invoke<void>("list_rename", { id, name }),
+  listDelete: (id: string) => invoke<void>("list_delete", { id }),
+
+  tasks: (listId: string | null, includeCompleted: boolean) =>
+    invoke<Task[]>("tasks", { listId, includeCompleted }),
+  tasksWithTag: (tag: string) => invoke<Task[]>("tasks_with_tag", { tag }),
+  tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
+  tags: () => invoke<string[]>("tags"),
+  taskCreate: (input: TaskInput) => invoke<Task>("task_create", { input }),
+  taskUpdate: (id: string, input: TaskInput) => invoke<Task>("task_update", { id, input }),
+  taskComplete: (id: string) => invoke<Task>("task_complete", { id }),
+  taskReopen: (id: string) => invoke<Task>("task_reopen", { id }),
+  taskDelete: (id: string) => invoke<void>("task_delete", { id }),
+
+  eventsBetween: (from: string, to: string) => invoke<Occurrence[]>("events_between", { from, to }),
+  eventCreate: (input: EventInput) => invoke<CalEvent>("event_create", { input }),
+  eventUpdate: (id: string, input: EventInput) => invoke<CalEvent>("event_update", { id, input }),
+  eventDelete: (id: string) => invoke<void>("event_delete", { id }),
+  importIcs: (text: string) => invoke<ImportSummary>("import_ics", { text }),
+};
+
+export function taskToInput(t: Task): TaskInput {
+  return {
+    title: t.title,
+    notes: t.notes,
+    list_id: t.list_id,
+    parent_id: t.parent_id,
+    due: t.due,
+    priority: t.priority,
+    rrule: t.rrule,
+    tags: t.tags,
+  };
+}
