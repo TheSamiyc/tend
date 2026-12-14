@@ -15,6 +15,11 @@ pub mod sync;
 pub mod tasks;
 mod time;
 
+/// Parse a stored date or date-time (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`).
+pub fn time_parse(s: &str) -> Result<chrono::NaiveDateTime> {
+    time::parse(s)
+}
+
 pub use error::{Error, Result};
 pub use events::{Event, EventInput, Occurrence};
 pub use ics::ImportSummary;

@@ -150,3 +150,6 @@ export function repeatSelect(name: string, value: string | null): HTMLSelectElem
 export function repeatLabel(rule: string): string {
   return REPEATS.find(([v]) => v === rule)?.[1] ?? "Repeats";
 }
+
+/** Running on a phone (Android) rather than a desktop. */
+export const isPhone = /Android/i.test(navigator.userAgent);
