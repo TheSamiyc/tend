@@ -50,3 +50,20 @@ so reminders keep coming; "Quit" in the tray menu stops it.
 
 On Android this loop only runs while the app is open. Scheduling reminders
 with Android's alarm system comes with the Android build.
+
+## Sync
+
+Sync is per profile and goes through a folder you already sync between
+devices (Google Drive, OneDrive, Syncthing...). See `crates/tend-core/src/sync.rs`.
+
+- `<folder>/sync.json` holds the password salt and a check value, no data.
+- `<folder>/devices/<device-id>.tend` is one encrypted snapshot per device
+  (XChaCha20-Poly1305, key from the sync password via Argon2id). A device
+  only writes its own file, so the sync tool never sees conflicting edits.
+- Syncing merges every other device's snapshot row by row: the newest edit
+  of each list, task or event wins, and deletions count as edits. Edits to
+  different items on two offline devices both survive.
+- The app syncs on start, a few seconds after a local change, and every
+  minute, and refreshes the window when another device's edits arrive.
+- The derived key is kept in the app's data folder (`keys/<profile>.key`) so
+  sync runs without asking. Moving it to the system keychain is a later step.

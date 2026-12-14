@@ -3,8 +3,10 @@
 
 mod reminders;
 mod settings;
+mod sync;
 
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -15,6 +17,7 @@ use tend_core::{
     Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode,
     Task, TaskInput,
 };
+use std::path::Path;
 
 type Res<T> = Result<T, tend_core::Error>;
 
@@ -24,6 +27,21 @@ pub(crate) struct AppState {
     pub(crate) store: Mutex<Store>,
     pub(crate) settings: Mutex<Settings>,
     data_dir: PathBuf,
+    /// Tells background sync that something changed locally.
+    changes: Mutex<Sender<()>>,
+}
+
+impl AppState {
+    fn changed(&self) {
+        let _ = self.changes.lock().unwrap().send(());
+    }
+}
+
+/// Run a change against the open profile and let sync know about it.
+fn write<T>(state: &State<AppState>, f: impl FnOnce(&Store) -> Res<T>) -> Res<T> {
+    let out = f(&state.store.lock().unwrap())?;
+    state.changed();
+    Ok(out)
 }
 
 #[derive(Serialize)]
@@ -86,17 +104,17 @@ fn lists(state: State<AppState>) -> Res<Vec<List>> {
 
 #[tauri::command]
 fn list_create(state: State<AppState>, name: String) -> Res<List> {
-    state.store.lock().unwrap().create_list(&name)
+    write(&state, |s| s.create_list(&name))
 }
 
 #[tauri::command]
 fn list_rename(state: State<AppState>, id: String, name: String) -> Res<()> {
-    state.store.lock().unwrap().rename_list(&id, &name)
+    write(&state, |s| s.rename_list(&id, &name))
 }
 
 #[tauri::command]
 fn list_delete(state: State<AppState>, id: String) -> Res<()> {
-    state.store.lock().unwrap().delete_list(&id)
+    write(&state, |s| s.delete_list(&id))
 }
 
 #[tauri::command]
@@ -121,27 +139,27 @@ fn tags(state: State<AppState>) -> Res<Vec<String>> {
 
 #[tauri::command]
 fn task_create(state: State<AppState>, input: TaskInput) -> Res<Task> {
-    state.store.lock().unwrap().create_task(input)
+    write(&state, |s| s.create_task(input))
 }
 
 #[tauri::command]
 fn task_update(state: State<AppState>, id: String, input: TaskInput) -> Res<Task> {
-    state.store.lock().unwrap().update_task(&id, input)
+    write(&state, |s| s.update_task(&id, input))
 }
 
 #[tauri::command]
 fn task_complete(state: State<AppState>, id: String) -> Res<Task> {
-    state.store.lock().unwrap().complete_task(&id)
+    write(&state, |s| s.complete_task(&id))
 }
 
 #[tauri::command]
 fn task_reopen(state: State<AppState>, id: String) -> Res<Task> {
-    state.store.lock().unwrap().reopen_task(&id)
+    write(&state, |s| s.reopen_task(&id))
 }
 
 #[tauri::command]
 fn task_delete(state: State<AppState>, id: String) -> Res<()> {
-    state.store.lock().unwrap().delete_task(&id)
+    write(&state, |s| s.delete_task(&id))
 }
 
 // ---- events ----
@@ -153,22 +171,53 @@ fn events_between(state: State<AppState>, from: String, to: String) -> Res<Vec<O
 
 #[tauri::command]
 fn event_create(state: State<AppState>, input: EventInput) -> Res<Event> {
-    state.store.lock().unwrap().create_event(input)
+    write(&state, |s| s.create_event(input))
 }
 
 #[tauri::command]
 fn event_update(state: State<AppState>, id: String, input: EventInput) -> Res<Event> {
-    state.store.lock().unwrap().update_event(&id, input)
+    write(&state, |s| s.update_event(&id, input))
 }
 
 #[tauri::command]
 fn event_delete(state: State<AppState>, id: String) -> Res<()> {
-    state.store.lock().unwrap().delete_event(&id)
+    write(&state, |s| s.delete_event(&id))
 }
 
 #[tauri::command]
 fn import_ics(state: State<AppState>, text: String) -> Res<ImportSummary> {
-    state.store.lock().unwrap().import_ics(&text)
+    write(&state, |s| s.import_ics(&text))
+}
+
+// ---- sync ----
+
+#[tauri::command]
+fn sync_enable(app: tauri::AppHandle, state: State<AppState>, id: String, parent: String, password: String) -> Res<Profile> {
+    let p = state.profiles.lock().unwrap().enable_sync(&id, Path::new(&parent), &password)?;
+    sync::sync_all(&app);
+    Ok(p)
+}
+
+/// Add a profile that's already synced from another device, and open it.
+#[tauri::command]
+fn sync_join(app: tauri::AppHandle, state: State<AppState>, folder: String, password: String) -> Res<ProfilesView> {
+    let p = state.profiles.lock().unwrap().join_sync(Path::new(&folder), &password)?;
+    sync::sync_all(&app);
+    let mut mgr = state.profiles.lock().unwrap();
+    let store = mgr.open_store(&p.id)?;
+    mgr.set_active(&p.id)?;
+    *state.store.lock().unwrap() = store;
+    profiles_view(&mgr)
+}
+
+#[tauri::command]
+fn sync_disable(state: State<AppState>, id: String, remove_copy: bool) -> Res<Profile> {
+    state.profiles.lock().unwrap().disable_sync(&id, remove_copy)
+}
+
+#[tauri::command]
+async fn sync_now(app: tauri::AppHandle) -> Vec<sync::SyncError> {
+    tauri::async_runtime::spawn_blocking(move || sync::sync_all(&app)).await.unwrap_or_default()
 }
 
 // ---- settings ----
@@ -261,8 +310,10 @@ pub fn run() {
                 Some(vec![desktop::HIDDEN_ARG]),
             ));
     }
+    let (changes_tx, changes_rx) = std::sync::mpsc::channel();
     builder
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let mgr = ProfileManager::open(&dir)?;
@@ -273,6 +324,7 @@ pub fn run() {
                 store: Mutex::new(store),
                 settings: Mutex::new(settings),
                 data_dir: dir,
+                changes: Mutex::new(changes_tx),
             });
             if app.notification().permission_state()? != tauri_plugin_notification::PermissionState::Granted {
                 let _ = app.notification().request_permission();
@@ -290,6 +342,7 @@ pub fn run() {
                 let _ = w.show();
             }
             reminders::start(app.handle().clone());
+            sync::start(app.handle().clone(), changes_rx);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -325,6 +378,10 @@ pub fn run() {
             event_update,
             event_delete,
             import_ics,
+            sync_enable,
+            sync_join,
+            sync_disable,
+            sync_now,
             settings_get,
             settings_set,
             notification_test,

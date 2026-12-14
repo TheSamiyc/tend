@@ -11,6 +11,8 @@ export interface Profile {
   sync_folder: string | null;
   claude_access: boolean;
   notify: boolean;
+  sync_id: string | null;
+  last_synced: string | null;
 }
 
 export interface ProfilesView {
@@ -89,7 +91,17 @@ export interface Settings {
   autostart: boolean;
 }
 
+export interface SyncError {
+  profile: string;
+  message: string;
+}
+
 export const api = {
+  syncEnable: (id: string, parent: string, password: string) => invoke<Profile>("sync_enable", { id, parent, password }),
+  syncJoin: (folder: string, password: string) => invoke<ProfilesView>("sync_join", { folder, password }),
+  syncDisable: (id: string, removeCopy: boolean) => invoke<Profile>("sync_disable", { id, removeCopy }),
+  syncNow: () => invoke<SyncError[]>("sync_now"),
+
   settingsGet: () => invoke<Settings>("settings_get"),
   settingsSet: (settings: Settings) => invoke<Settings>("settings_set", { settings }),
   notificationTest: () => invoke<void>("notification_test"),

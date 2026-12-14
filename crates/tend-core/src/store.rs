@@ -78,6 +78,8 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        // The app and background sync can both write; wait instead of failing.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
