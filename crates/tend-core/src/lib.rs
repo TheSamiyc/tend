@@ -1,0 +1,21 @@
+//! Data layer for tend.
+//!
+//! Every profile is its own SQLite file, so a local-only profile and a synced
+//! profile never share storage. The app and the MCP server both go through
+//! this crate, so they always agree on the data format.
+
+pub mod error;
+pub mod events;
+pub mod ics;
+pub mod profiles;
+pub mod recurrence;
+pub mod store;
+pub mod tasks;
+mod time;
+
+pub use error::{Error, Result};
+pub use events::{Event, EventInput, Occurrence};
+pub use ics::ImportSummary;
+pub use profiles::{Profile, ProfileManager, SyncMode};
+pub use store::Store;
+pub use tasks::{List, Task, TaskInput};

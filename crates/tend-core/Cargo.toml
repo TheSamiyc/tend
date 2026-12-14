@@ -1,0 +1,18 @@
+[package]
+name = "tend-core"
+description = "Data layer for tend: profiles, tasks, events, recurrence and .ics import. Shared by the app and (later) the MCP server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+rrule = "0.14"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
