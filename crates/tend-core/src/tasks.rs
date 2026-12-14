@@ -286,8 +286,8 @@ impl Store {
         }
         // Keep subtasks in the same list as their parent.
         self.conn.execute(
-            "UPDATE tasks SET list_id = ?2 WHERE parent_id = ?1",
-            params![id, input.list_id],
+            "UPDATE tasks SET list_id = ?2, updated_at = ?3 WHERE parent_id = ?1 AND list_id IS NOT ?2",
+            params![id, input.list_id, now_stamp()],
         )?;
         self.set_tags(id, &input.tags)?;
         self.task(id)

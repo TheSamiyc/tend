@@ -176,3 +176,9 @@ dialog::backdrop { background: #0005; }
   .cal-item time { display: none; }
   .subtle { opacity: 1; }
 }
+
+.hint { color: var(--muted); font-size: 12.5px; margin: 0; }
+.hint.path { overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
+.sync-box { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.sync-box p { margin: 0 0 8px; }
+.sync-error { color: var(--danger); font-size: 12.5px; margin: 0 10px 6px; }

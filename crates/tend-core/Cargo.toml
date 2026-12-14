@@ -13,6 +13,8 @@ chrono = { version = "0.4", features = ["serde"] }
 rrule = "0.14"
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

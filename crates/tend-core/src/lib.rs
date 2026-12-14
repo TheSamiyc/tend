@@ -11,6 +11,7 @@ pub mod profiles;
 pub mod recurrence;
 pub mod reminders;
 pub mod store;
+pub mod sync;
 pub mod tasks;
 mod time;
 
@@ -20,4 +21,5 @@ pub use ics::ImportSummary;
 pub use reminders::{Reminder, ReminderSettings};
 pub use profiles::{Profile, ProfileManager, SyncMode};
 pub use store::Store;
+pub use sync::SyncReport;
 pub use tasks::{List, Task, TaskInput};

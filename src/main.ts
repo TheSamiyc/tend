@@ -1,11 +1,16 @@
-import { api, List, Profile, ProfilesView, SyncMode } from "./api";
-import { attempt, dialog, field, h } from "./dom";
+import { listen } from "@tauri-apps/api/event";
+import { api, List, Profile, ProfilesView, SyncError } from "./api";
+import { attempt, dialog, field, h, toast } from "./dom";
+import { disableSync, enableSync, joinSync, lastSynced } from "./sync";
 import { renderTasks, TaskFilter } from "./tasks";
 import { renderCalendar } from "./calendar";
 
 export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" };
 
-const state: { profiles: ProfilesView | null; lists: List[]; tags: string[]; view: View; navOpen: boolean } = {
+const state: {
+  profiles: ProfilesView | null; lists: List[]; tags: string[]; view: View; navOpen: boolean; syncErrors: SyncError[];
+} = {
+  syncErrors: [],
   profiles: null,
   lists: [],
   tags: [],
@@ -74,13 +79,33 @@ async function settingsDialog() {
   }));
 }
 
+/** Sync status and actions inside the profile settings dialog. */
+function syncSection(p: Profile): HTMLElement {
+  const closeAnd = (fn: () => Promise<boolean>) => async () => {
+    (document.querySelector("dialog .ghost") as HTMLButtonElement).click();
+    if (await fn()) await refresh();
+  };
+  return h("fieldset", { class: "field sync-box" }, h("legend", {}, "Sync"),
+    p.sync === "synced"
+      ? h("div", {},
+          h("p", {}, h("strong", {}, "Synced"), " · ", lastSynced(p)),
+          h("p", { class: "hint path" }, p.sync_folder ?? ""),
+          h("div", { class: "row" },
+            h("button", { type: "button", class: "ghost", onclick: async () => {
+              const errs = await attempt(() => api.syncNow());
+              if (errs) { state.syncErrors = errs; toast(errs.length ? errs[0].message : "Synced."); await refresh(); }
+            } }, "Sync now"),
+            h("button", { type: "button", class: "ghost", onclick: closeAnd(() => disableSync(p)) }, "Stop syncing…"),
+          ))
+      : h("div", {},
+          h("p", {}, h("strong", {}, "Local only"), " · never leaves this device."),
+          h("button", { type: "button", class: "ghost", onclick: closeAnd(() => enableSync(p)) }, "Turn on sync…")),
+  );
+}
+
 async function profileDialog(existing?: Profile) {
   const name = h("input", { name: "name", required: true, value: existing?.name ?? "", placeholder: "e.g. Work" });
   const color = h("input", { name: "color", type: "color", value: existing?.color ?? "#6b8afd" });
-  const sync = (v: SyncMode, label: string, hint: string) =>
-    h("label", { class: "radio" },
-      h("input", { type: "radio", name: "sync", value: v, checked: (existing?.sync ?? "local") === v }),
-      h("span", {}, h("strong", {}, label), h("small", {}, hint)));
   const claude = h("input", { type: "checkbox", name: "claude", checked: existing?.claude_access ?? false });
   const notify = h("input", { type: "checkbox", name: "notify", checked: existing?.notify ?? true });
   let deleted = false;
@@ -94,10 +119,7 @@ async function profileDialog(existing?: Profile) {
   const data = await dialog(existing ? "Profile settings" : "New profile", [
     field("Name", name),
     field("Color", color),
-    h("fieldset", { class: "field" }, h("legend", {}, "Where this profile's data lives"),
-      sync("local", "Local only", "Never leaves this device."),
-      sync("synced", "Synced", "Shared with your other devices through a folder you choose (sync arrives in a later update)."),
-    ),
+    existing ? syncSection(existing) : h("p", { class: "hint" }, "New profiles start local only: their data never leaves this device. You can turn on sync later in the profile's settings."),
     h("label", { class: "check" }, notify, h("span", {}, "Show reminders from this profile")),
     h("label", { class: "check" }, claude, h("span", {}, "Let Claude see this profile")),
   ], existing ? "Save" : "Create", del);
@@ -106,18 +128,16 @@ async function profileDialog(existing?: Profile) {
     return refresh();
   }
   if (!data) return;
-  const syncMode = data.get("sync") as SyncMode;
   if (existing) {
     await attempt(() => api.profileUpdate({
       ...existing,
       name: String(data.get("name")),
       color: String(data.get("color")),
-      sync: syncMode,
       claude_access: data.get("claude") === "on",
       notify: data.get("notify") === "on",
     }));
   } else {
-    const p = await attempt(() => api.profileCreate(String(data.get("name")), syncMode));
+    const p = await attempt(() => api.profileCreate(String(data.get("name")), "local"));
     if (!p) return;
     await api.profileUpdate({
       ...p,
@@ -145,6 +165,11 @@ function sidebar(): HTMLElement {
     onchange: async (e: Event) => {
       const id = (e.target as HTMLSelectElement).value;
       if (id === "__new") return profileDialog();
+      if (id === "__join") {
+        if (await joinSync()) await refresh();
+        else render();
+        return;
+      }
       await attempt(() => api.profileSwitch(id));
       await refresh();
     },
@@ -153,6 +178,7 @@ function sidebar(): HTMLElement {
       h("option", { value: p.id, selected: p.id === state.profiles!.active },
         `${p.name}${p.sync === "local" ? "  · local" : "  · synced"}`)),
     h("option", { value: "__new" }, "+ New profile…"),
+    h("option", { value: "__join" }, "+ Add a synced profile…"),
   );
 
   return h("aside", { class: `sidebar${state.navOpen ? " open" : ""}` },
@@ -184,6 +210,10 @@ function sidebar(): HTMLElement {
     state.tags.length ? h("div", { class: "nav-heading" }, h("span", {}, "Tags")) : null,
     h("nav", { class: "tags" }, ...state.tags.map((t) => nav(`#${t}`, isTasks("tag", t), () => go({ kind: "tasks", filter: { kind: "tag", tag: t } })))),
     h("div", { class: "spacer" }),
+    state.syncErrors.length
+      ? h("p", { class: "sync-error", title: state.syncErrors.map((e) => `${e.profile}: ${e.message}`).join("\n") },
+          `⚠ Sync problem: ${state.syncErrors[0].profile}`)
+      : null,
     nav("Settings", false, settingsDialog),
   );
 }
@@ -200,3 +230,10 @@ async function render() {
 }
 
 attempt(refresh);
+// Another device's edits arrived for the open profile.
+listen("data-changed", () => attempt(refresh));
+listen<SyncError[]>("sync-status", (e) => {
+  const had = state.syncErrors.length;
+  state.syncErrors = e.payload;
+  if (had || e.payload.length) render();
+});
