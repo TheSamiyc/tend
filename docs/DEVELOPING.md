@@ -39,3 +39,14 @@ from the run's "Artifacts" section.
 
 In the task box: `Pay rent #home !3 ^2026-12-31` adds tag `home`, high
 priority and a due date. `^today` and `^tomorrow` work too.
+
+## Reminders
+
+`tend-core`'s `due_reminders` decides what is due; `src-tauri/src/reminders.rs`
+checks every profile (that has reminders on) every 20 seconds and shows a
+system notification for each, then records it in the profile's `notified`
+table so it fires once per device. Closing the window keeps tend in the tray
+so reminders keep coming; "Quit" in the tray menu stops it.
+
+On Android this loop only runs while the app is open. Scheduling reminders
+with Android's alarm system comes with the Android build.

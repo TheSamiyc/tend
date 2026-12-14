@@ -45,6 +45,35 @@ function activeProfile(): Profile | undefined {
   return state.profiles?.profiles.find((p) => p.id === state.profiles?.active);
 }
 
+async function settingsDialog() {
+  const s = await attempt(() => api.settingsGet());
+  if (!s) return;
+  const check = (name: string, on: boolean, label: string) =>
+    h("label", { class: "check" }, h("input", { type: "checkbox", name, checked: on }), h("span", {}, label));
+  const data = await dialog("Settings", [
+    h("h3", {}, "Reminders"),
+    check("enabled", s.reminders.enabled, "Show reminders as notifications"),
+    h("div", { class: "row" },
+      field("Remind before events (minutes)", h("input", { name: "lead", type: "number", min: 0, max: 1440, value: String(s.reminders.event_lead_minutes) })),
+      field("Remind about all-day items at", h("input", { name: "day_start", type: "time", value: s.reminders.day_start })),
+    ),
+    h("button", { type: "button", class: "ghost", onclick: () => attempt(() => api.notificationTest()) }, "Send a test notification"),
+    h("h3", {}, "App"),
+    check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
+    check("autostart", s.autostart, "Start tend when you sign in"),
+  ]);
+  if (!data) return;
+  await attempt(() => api.settingsSet({
+    reminders: {
+      enabled: data.get("enabled") === "on",
+      event_lead_minutes: Math.max(0, Number(data.get("lead") ?? 10)),
+      day_start: String(data.get("day_start") || "09:00"),
+    },
+    close_to_tray: data.get("tray") === "on",
+    autostart: data.get("autostart") === "on",
+  }));
+}
+
 async function profileDialog(existing?: Profile) {
   const name = h("input", { name: "name", required: true, value: existing?.name ?? "", placeholder: "e.g. Work" });
   const color = h("input", { name: "color", type: "color", value: existing?.color ?? "#6b8afd" });
@@ -53,6 +82,7 @@ async function profileDialog(existing?: Profile) {
       h("input", { type: "radio", name: "sync", value: v, checked: (existing?.sync ?? "local") === v }),
       h("span", {}, h("strong", {}, label), h("small", {}, hint)));
   const claude = h("input", { type: "checkbox", name: "claude", checked: existing?.claude_access ?? false });
+  const notify = h("input", { type: "checkbox", name: "notify", checked: existing?.notify ?? true });
   let deleted = false;
   const del = existing && state.profiles!.profiles.length > 1
     ? h("button", { type: "button", class: "danger", onclick: async () => {
@@ -68,6 +98,7 @@ async function profileDialog(existing?: Profile) {
       sync("local", "Local only", "Never leaves this device."),
       sync("synced", "Synced", "Shared with your other devices through a folder you choose (sync arrives in a later update)."),
     ),
+    h("label", { class: "check" }, notify, h("span", {}, "Show reminders from this profile")),
     h("label", { class: "check" }, claude, h("span", {}, "Let Claude see this profile")),
   ], existing ? "Save" : "Create", del);
   if (deleted && existing) {
@@ -83,11 +114,17 @@ async function profileDialog(existing?: Profile) {
       color: String(data.get("color")),
       sync: syncMode,
       claude_access: data.get("claude") === "on",
+      notify: data.get("notify") === "on",
     }));
   } else {
     const p = await attempt(() => api.profileCreate(String(data.get("name")), syncMode));
     if (!p) return;
-    await api.profileUpdate({ ...p, color: String(data.get("color")), claude_access: data.get("claude") === "on" });
+    await api.profileUpdate({
+      ...p,
+      color: String(data.get("color")),
+      claude_access: data.get("claude") === "on",
+      notify: data.get("notify") === "on",
+    });
     await api.profileSwitch(p.id);
   }
   await refresh();
@@ -146,6 +183,8 @@ function sidebar(): HTMLElement {
     h("nav", {}, ...state.lists.map((l) => nav(l.name, isTasks("list", l.id), () => go({ kind: "tasks", filter: { kind: "list", id: l.id } })))),
     state.tags.length ? h("div", { class: "nav-heading" }, h("span", {}, "Tags")) : null,
     h("nav", { class: "tags" }, ...state.tags.map((t) => nav(`#${t}`, isTasks("tag", t), () => go({ kind: "tasks", filter: { kind: "tag", tag: t } })))),
+    h("div", { class: "spacer" }),
+    nav("Settings", false, settingsDialog),
   );
 }
 

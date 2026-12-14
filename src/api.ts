@@ -10,6 +10,7 @@ export interface Profile {
   sync: SyncMode;
   sync_folder: string | null;
   claude_access: boolean;
+  notify: boolean;
 }
 
 export interface ProfilesView {
@@ -82,7 +83,17 @@ export interface ImportSummary {
   skipped: number;
 }
 
+export interface Settings {
+  reminders: { enabled: boolean; event_lead_minutes: number; day_start: string };
+  close_to_tray: boolean;
+  autostart: boolean;
+}
+
 export const api = {
+  settingsGet: () => invoke<Settings>("settings_get"),
+  settingsSet: (settings: Settings) => invoke<Settings>("settings_set", { settings }),
+  notificationTest: () => invoke<void>("notification_test"),
+
   profiles: () => invoke<ProfilesView>("profiles"),
   profileCreate: (name: string, sync: SyncMode) => invoke<Profile>("profile_create", { name, sync }),
   profileUpdate: (profile: Profile) => invoke<Profile>("profile_update", { profile }),
