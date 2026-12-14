@@ -1,0 +1,16 @@
+[package]
+name = "tend-mcp"
+description = "MCP server that lets Claude read and edit tend's tasks and calendar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tend-core = { path = "../tend-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+chrono = "0.4"
+
+[dev-dependencies]
+tempfile = "3"

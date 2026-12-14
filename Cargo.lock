@@ -3897,6 +3897,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tend-core",
+ "tend-mcp",
  "time",
 ]
 
@@ -3914,6 +3915,18 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "tend-mcp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tend-core",
 ]
 
 [[package]]

@@ -1,0 +1,458 @@
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use tend_core::{EventInput, Profile, ProfileManager, Store, Task, TaskInput};
+
+pub struct Server {
+    dir: PathBuf,
+}
+
+type R<T> = Result<T, String>;
+
+fn s(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn req<'a>(args: &'a Value, key: &str) -> R<&'a str> {
+    str_arg(args, key).ok_or_else(|| format!("missing required argument: {key}"))
+}
+
+/// `Some(Some(v))` set, `Some(None)` clear (null or ""), `None` leave as is.
+fn opt_field(args: &Value, key: &str) -> Option<Option<String>> {
+    match args.get(key) {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(v)) if v.trim().is_empty() => Some(None),
+        Some(v) => Some(Some(v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))),
+    }
+}
+
+fn tags_arg(args: &Value) -> Option<Vec<String>> {
+    args.get("tags").and_then(Value::as_array).map(|a| {
+        a.iter().filter_map(Value::as_str).map(str::to_string).collect()
+    })
+}
+
+fn profile_json(p: &Profile, active: &str) -> Value {
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "open_in_app": p.id == active,
+        "synced": p.sync == tend_core::SyncMode::Synced,
+    })
+}
+
+fn task_json(t: &Task, lists: &[tend_core::List]) -> Value {
+    let list = t.list_id.as_ref().and_then(|id| lists.iter().find(|l| &l.id == id)).map(|l| l.name.clone());
+    let priority = ["none", "low", "medium", "high"][t.priority.min(3) as usize];
+    json!({
+        "id": t.id,
+        "title": t.title,
+        "notes": t.notes,
+        "due": t.due,
+        "priority": priority,
+        "repeat": t.rrule,
+        "tags": t.tags,
+        "list": list,
+        "parent_id": t.parent_id,
+        "completed": t.completed_at.is_some(),
+    })
+}
+
+fn priority_arg(args: &Value) -> R<Option<u8>> {
+    match args.get("priority") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => Ok(Some(n.as_u64().unwrap_or(0).min(3) as u8)),
+        Some(Value::String(v)) => match v.to_lowercase().as_str() {
+            "none" | "0" => Ok(Some(0)),
+            "low" | "1" => Ok(Some(1)),
+            "medium" | "2" => Ok(Some(2)),
+            "high" | "3" => Ok(Some(3)),
+            other => Err(format!("unknown priority: {other} (use none, low, medium or high)")),
+        },
+        Some(other) => Err(format!("bad priority: {other}")),
+    }
+}
+
+impl Server {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn manager(&self) -> R<ProfileManager> {
+        ProfileManager::open(&self.dir).map_err(s)
+    }
+
+    /// The profile named in `args.profile` (name or id), else the one open in
+    /// the app. Profiles hidden from Claude are treated as not existing.
+    fn profile(&self, args: &Value) -> R<(Profile, Store)> {
+        let mgr = self.manager()?;
+        let visible: Vec<&Profile> = mgr.list().iter().filter(|p| p.claude_access).collect();
+        if visible.is_empty() {
+            return Err("No profiles are shared with Claude. In tend, open a profile's settings and turn on \"Let Claude see this profile\".".into());
+        }
+        let names = || visible.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+        let p = match str_arg(args, "profile") {
+            Some(want) => visible
+                .iter()
+                .find(|p| p.id == want || p.name.eq_ignore_ascii_case(want))
+                .copied()
+                .ok_or_else(|| format!("No profile called \"{want}\" is shared with Claude. Shared profiles: {}", names()))?,
+            None => {
+                let active = mgr.active().map_err(s)?;
+                if active.claude_access {
+                    visible.iter().find(|p| p.id == active.id).copied().unwrap()
+                } else if visible.len() == 1 {
+                    visible[0]
+                } else {
+                    return Err(format!("Say which profile to use. Shared profiles: {}", names()));
+                }
+            }
+        };
+        let store = mgr.open_store(&p.id).map_err(s)?;
+        Ok((p.clone(), store))
+    }
+
+    fn list_id(store: &Store, args: &Value, create: bool) -> R<Option<Option<String>>> {
+        let Some(field) = opt_field(args, "list") else { return Ok(None) };
+        let Some(want) = field else { return Ok(Some(None)) };
+        let lists = store.lists().map_err(s)?;
+        if let Some(l) = lists.iter().find(|l| l.id == want || l.name.eq_ignore_ascii_case(&want)) {
+            return Ok(Some(Some(l.id.clone())));
+        }
+        if create {
+            return Ok(Some(Some(store.create_list(&want).map_err(s)?.id)));
+        }
+        Err(format!(
+            "No list called \"{want}\". Lists: {}",
+            lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ")
+        ))
+    }
+
+    pub fn call(&self, name: &str, args: &Value) -> R<Value> {
+        match name {
+            "list_profiles" => {
+                let mgr = self.manager()?;
+                let active = mgr.active().map_err(s)?.id.clone();
+                Ok(json!(mgr.list().iter().filter(|p| p.claude_access).map(|p| profile_json(p, &active)).collect::<Vec<_>>()))
+            }
+            "list_lists" => {
+                let (_, st) = self.profile(args)?;
+                Ok(json!(st.lists().map_err(s)?.iter().map(|l| json!({"id": l.id, "name": l.name})).collect::<Vec<_>>()))
+            }
+            "create_list" => {
+                let (_, st) = self.profile(args)?;
+                let l = st.create_list(req(args, "name")?).map_err(s)?;
+                Ok(json!({"id": l.id, "name": l.name}))
+            }
+            "list_tasks" => {
+                let (_, st) = self.profile(args)?;
+                let include_completed = args.get("include_completed").and_then(Value::as_bool).unwrap_or(false);
+                let list = match Self::list_id(&st, args, false)? {
+                    Some(Some(id)) => Some(id),
+                    _ => None,
+                };
+                let mut tasks = st.tasks(list.as_deref(), include_completed).map_err(s)?;
+                if let Some(tag) = str_arg(args, "tag") {
+                    let tag = tag.trim_start_matches('#').to_lowercase();
+                    tasks.retain(|t| t.tags.contains(&tag));
+                }
+                if let Some(before) = str_arg(args, "due_before") {
+                    tasks.retain(|t| t.due.as_deref().is_some_and(|d| d < before));
+                }
+                let lists = st.lists().map_err(s)?;
+                Ok(json!(tasks.iter().map(|t| task_json(t, &lists)).collect::<Vec<_>>()))
+            }
+            "create_task" => {
+                let (_, st) = self.profile(args)?;
+                let list_id = Self::list_id(&st, args, true)?.flatten();
+                let t = st
+                    .create_task(TaskInput {
+                        title: req(args, "title")?.to_string(),
+                        notes: str_arg(args, "notes").unwrap_or("").to_string(),
+                        list_id,
+                        parent_id: str_arg(args, "parent_id").map(str::to_string),
+                        due: str_arg(args, "due").map(str::to_string),
+                        priority: priority_arg(args)?.unwrap_or(0),
+                        rrule: str_arg(args, "repeat").map(str::to_string),
+                        tags: tags_arg(args).unwrap_or_default(),
+                    })
+                    .map_err(s)?;
+                Ok(task_json(&t, &st.lists().map_err(s)?))
+            }
+            "update_task" => {
+                let (_, st) = self.profile(args)?;
+                let id = req(args, "id")?;
+                let cur = st.task(id).map_err(s)?;
+                let mut input = TaskInput {
+                    title: cur.title.clone(),
+                    notes: cur.notes.clone(),
+                    list_id: cur.list_id.clone(),
+                    parent_id: cur.parent_id.clone(),
+                    due: cur.due.clone(),
+                    priority: cur.priority,
+                    rrule: cur.rrule.clone(),
+                    tags: cur.tags.clone(),
+                };
+                if let Some(v) = str_arg(args, "title") { input.title = v.to_string(); }
+                if let Some(v) = opt_field(args, "notes") { input.notes = v.unwrap_or_default(); }
+                if let Some(v) = opt_field(args, "due") { input.due = v; }
+                if let Some(v) = opt_field(args, "repeat") { input.rrule = v; }
+                if let Some(v) = priority_arg(args)? { input.priority = v; }
+                if let Some(v) = tags_arg(args) { input.tags = v; }
+                if let Some(v) = Self::list_id(&st, args, true)? { input.list_id = v; }
+                let t = st.update_task(id, input).map_err(s)?;
+                Ok(task_json(&t, &st.lists().map_err(s)?))
+            }
+            "complete_task" => {
+                let (_, st) = self.profile(args)?;
+                let t = st.complete_task(req(args, "id")?).map_err(s)?;
+                let mut v = task_json(&t, &st.lists().map_err(s)?);
+                if !v["completed"].as_bool().unwrap_or(false) {
+                    v["note"] = json!("This task repeats, so it moved to its next due date instead of being completed.");
+                }
+                Ok(v)
+            }
+            "reopen_task" => {
+                let (_, st) = self.profile(args)?;
+                let t = st.reopen_task(req(args, "id")?).map_err(s)?;
+                Ok(task_json(&t, &st.lists().map_err(s)?))
+            }
+            "delete_task" => {
+                let (_, st) = self.profile(args)?;
+                let id = req(args, "id")?;
+                let t = st.task(id).map_err(s)?;
+                st.delete_task(id).map_err(s)?;
+                Ok(json!({ "deleted": t.title }))
+            }
+            "agenda" => {
+                let (p, st) = self.profile(args)?;
+                let today = chrono::Local::now().date_naive();
+                let from = str_arg(args, "from").map(str::to_string).unwrap_or_else(|| today.format("%Y-%m-%d").to_string());
+                let to = match str_arg(args, "to") {
+                    Some(t) => t.to_string(),
+                    None => {
+                        let f = chrono::NaiveDate::parse_from_str(&from[..from.len().min(10)], "%Y-%m-%d").map_err(s)?;
+                        (f + chrono::Duration::days(1)).format("%Y-%m-%d").to_string()
+                    }
+                };
+                let events = st.events_between(&from, &to).map_err(s)?;
+                let lists = st.lists().map_err(s)?;
+                // Overdue tasks are included when the range starts today.
+                let task_from = if from <= today.format("%Y-%m-%d").to_string() { "1970-01-01".to_string() } else { from.clone() };
+                let tasks = st.tasks_due_between(&task_from, &to).map_err(s)?;
+                Ok(json!({
+                    "profile": p.name,
+                    "from": from,
+                    "to_exclusive": to,
+                    "events": events.iter().map(|o| json!({
+                        "id": o.event.id,
+                        "title": o.event.title,
+                        "start": o.start,
+                        "end": o.end,
+                        "all_day": o.event.all_day,
+                        "location": o.event.location,
+                        "notes": o.event.notes,
+                        "repeat": o.event.rrule,
+                    })).collect::<Vec<_>>(),
+                    "tasks_due": tasks.iter().map(|t| task_json(t, &lists)).collect::<Vec<_>>(),
+                }))
+            }
+            "create_event" => {
+                let (_, st) = self.profile(args)?;
+                let start = req(args, "start")?;
+                let all_day = args.get("all_day").and_then(Value::as_bool).unwrap_or(start.len() == 10);
+                let e = st
+                    .create_event(EventInput {
+                        title: req(args, "title")?.to_string(),
+                        notes: str_arg(args, "notes").unwrap_or("").to_string(),
+                        location: str_arg(args, "location").unwrap_or("").to_string(),
+                        start: start.to_string(),
+                        end: str_arg(args, "end").map(str::to_string),
+                        all_day,
+                        rrule: str_arg(args, "repeat").map(str::to_string),
+                    })
+                    .map_err(s)?;
+                Ok(serde_json::to_value(e).map_err(s)?)
+            }
+            "update_event" => {
+                let (_, st) = self.profile(args)?;
+                let id = req(args, "id")?;
+                let cur = st.event(id).map_err(s)?;
+                let mut input = EventInput {
+                    title: cur.title,
+                    notes: cur.notes,
+                    location: cur.location,
+                    start: cur.start,
+                    end: cur.end,
+                    all_day: cur.all_day,
+                    rrule: cur.rrule,
+                };
+                if let Some(v) = str_arg(args, "title") { input.title = v.to_string(); }
+                if let Some(v) = str_arg(args, "start") { input.start = v.to_string(); }
+                if let Some(v) = opt_field(args, "end") { input.end = v; }
+                if let Some(v) = opt_field(args, "notes") { input.notes = v.unwrap_or_default(); }
+                if let Some(v) = opt_field(args, "location") { input.location = v.unwrap_or_default(); }
+                if let Some(v) = opt_field(args, "repeat") { input.rrule = v; }
+                if let Some(v) = args.get("all_day").and_then(Value::as_bool) { input.all_day = v; }
+                Ok(serde_json::to_value(st.update_event(id, input).map_err(s)?).map_err(s)?)
+            }
+            "delete_event" => {
+                let (_, st) = self.profile(args)?;
+                let id = req(args, "id")?;
+                let e = st.event(id).map_err(s)?;
+                st.delete_event(id).map_err(s)?;
+                Ok(json!({ "deleted": e.title, "was_repeating": e.rrule.is_some() }))
+            }
+            _ => Err(format!("unknown tool: {name}")),
+        }
+    }
+}
+
+fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
+    let mut props = props;
+    props["profile"] = json!({ "type": "string", "description": "Profile name or id. Defaults to the profile open in the app." });
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": props, "required": required },
+        "annotations": {
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": read_only,
+            "openWorldHint": false
+        }
+    })
+}
+
+pub fn definitions() -> Vec<Value> {
+    let date = "YYYY-MM-DD, or YYYY-MM-DDTHH:MM for a time (local time)";
+    let repeat = "iCalendar RRULE, e.g. FREQ=DAILY, FREQ=WEEKLY;BYDAY=MO,WE, FREQ=MONTHLY. Null to stop repeating.";
+    let task_fields = json!({
+        "title": { "type": "string" },
+        "notes": { "type": "string" },
+        "due": { "type": ["string", "null"], "description": date },
+        "priority": { "type": "string", "enum": ["none", "low", "medium", "high"] },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "list": { "type": ["string", "null"], "description": "List name or id. A new name creates the list." },
+        "repeat": { "type": ["string", "null"], "description": repeat },
+    });
+    let mut create_task = task_fields.clone();
+    create_task["parent_id"] = json!({ "type": "string", "description": "Make this a subtask of that task." });
+    let mut update_task = task_fields;
+    update_task["id"] = json!({ "type": "string" });
+    let event_fields = json!({
+        "title": { "type": "string" },
+        "start": { "type": "string", "description": date },
+        "end": { "type": ["string", "null"], "description": "Exclusive end. For all-day events, the day after the last day." },
+        "all_day": { "type": "boolean" },
+        "location": { "type": "string" },
+        "notes": { "type": "string" },
+        "repeat": { "type": ["string", "null"], "description": repeat },
+    });
+    let mut update_event = event_fields.clone();
+    update_event["id"] = json!({ "type": "string" });
+    let id = json!({ "id": { "type": "string" } });
+
+    vec![
+        tool("list_profiles", "List profiles", "List the profiles the user shares with Claude, and which is open in the app.", json!({}), &[], true, false),
+        tool("agenda", "Agenda", "Events and due tasks for a date range (default: today, including overdue tasks).",
+            json!({ "from": { "type": "string", "description": date }, "to": { "type": "string", "description": "Exclusive end date" } }), &[], true, false),
+        tool("list_tasks", "List tasks", "List tasks, optionally filtered by list, tag or due date. Subtasks have parent_id set.",
+            json!({
+                "list": { "type": "string" },
+                "tag": { "type": "string" },
+                "due_before": { "type": "string", "description": "Only tasks due before this date" },
+                "include_completed": { "type": "boolean" }
+            }), &[], true, false),
+        tool("list_lists", "List task lists", "List the task lists in a profile.", json!({}), &[], true, false),
+        tool("create_list", "Create list", "Create a task list.", json!({ "name": { "type": "string" } }), &["name"], false, false),
+        tool("create_task", "Create task", "Add a task.", create_task, &["title"], false, false),
+        tool("update_task", "Update task", "Change a task. Only the fields given change; null clears a field.", update_task, &["id"], false, false),
+        tool("complete_task", "Complete task", "Mark a task done. A repeating task moves to its next date instead.", id.clone(), &["id"], false, false),
+        tool("reopen_task", "Reopen task", "Mark a completed task as not done.", id.clone(), &["id"], false, false),
+        tool("delete_task", "Delete task", "Delete a task and its subtasks.", id.clone(), &["id"], false, true),
+        tool("create_event", "Create event", "Add a calendar event.", event_fields, &["title", "start"], false, false),
+        tool("update_event", "Update event", "Change an event (the whole series if it repeats). Only the fields given change.", update_event, &["id"], false, false),
+        tool("delete_event", "Delete event", "Delete an event (the whole series if it repeats).", id, &["id"], false, true),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tend_core::SyncMode;
+
+    fn call(srv: &Server, name: &str, args: Value) -> Value {
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        srv.handle(&msg).unwrap()["result"].clone()
+    }
+
+    fn ok(srv: &Server, name: &str, args: Value) -> Value {
+        let r = call(srv, name, args);
+        assert_eq!(r["isError"], false, "{name} failed: {}", r["content"][0]["text"]);
+        r["structuredContent"]["result"].clone()
+    }
+
+    #[test]
+    fn protocol_handshake() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = Server::new(dir.path().into());
+        let init = srv
+            .handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}))
+            .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+        let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
+        let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
+        assert_eq!(bad["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn tasks_and_events_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        ProfileManager::open(dir.path()).unwrap(); // first run: "Personal", shared with Claude
+        let srv = Server::new(dir.path().into());
+
+        let t = ok(&srv, "create_task", json!({"title": "Buy milk", "due": "2026-12-20", "priority": "high", "tags": ["errands"], "list": "Groceries"}));
+        assert_eq!(t["list"], "Groceries");
+        let id = t["id"].as_str().unwrap();
+        let t = ok(&srv, "update_task", json!({"id": id, "due": null, "notes": "oat"}));
+        assert_eq!(t["due"], Value::Null);
+        assert_eq!(t["priority"], "high");
+        assert_eq!(ok(&srv, "list_tasks", json!({"tag": "#errands"})).as_array().unwrap().len(), 1);
+        assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);
+        assert_eq!(ok(&srv, "list_tasks", json!({})).as_array().unwrap().len(), 0);
+
+        ok(&srv, "create_event", json!({"title": "Dentist", "start": "2026-12-15T10:00", "end": "2026-12-15T11:00"}));
+        let a = ok(&srv, "agenda", json!({"from": "2026-12-15"}));
+        assert_eq!(a["events"][0]["title"], "Dentist");
+        assert_eq!(call(&srv, "update_task", json!({"id": "missing"}))["isError"], true);
+    }
+
+    #[test]
+    fn hidden_profiles_stay_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ProfileManager::open(dir.path()).unwrap();
+        let private = mgr.create("Private", SyncMode::Local).unwrap();
+        assert!(!private.claude_access); // new local profiles are hidden by default
+        mgr.open_store(&private.id).unwrap().create_task(TaskInput { title: "secret".into(), ..Default::default() }).unwrap();
+        mgr.set_active(&private.id).unwrap();
+        let srv = Server::new(dir.path().into());
+
+        let profiles = ok(&srv, "list_profiles", json!({}));
+        assert_eq!(profiles.as_array().unwrap().len(), 1);
+        assert_eq!(profiles[0]["name"], "Personal");
+        // The open profile is hidden, so tools fall back to the only shared one.
+        assert_eq!(ok(&srv, "list_tasks", json!({})).as_array().unwrap().len(), 0);
+        let r = call(&srv, "list_tasks", json!({"profile": "Private"}));
+        assert_eq!(r["isError"], true);
+        assert!(!r["content"][0]["text"].as_str().unwrap().contains("secret"));
+    }
+}
