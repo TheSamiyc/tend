@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, List, Profile, ProfilesView, SyncError } from "./api";
-import { attempt, dialog, field, h, toast } from "./dom";
+import { attempt, dialog, field, h, isPhone, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced } from "./sync";
 import { renderTasks, TaskFilter } from "./tasks";
 import { renderCalendar } from "./calendar";
@@ -63,10 +63,11 @@ async function settingsDialog() {
       field("Remind about all-day items at", h("input", { name: "day_start", type: "time", value: s.reminders.day_start })),
     ),
     h("button", { type: "button", class: "ghost", onclick: () => attempt(() => api.notificationTest()) }, "Send a test notification"),
-    h("h3", {}, "App"),
-    check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
-    check("autostart", s.autostart, "Start tend when you sign in"),
-  ]);
+    isPhone ? h("p", { class: "hint" }, "Reminders for the coming week are scheduled with your phone, so they arrive even when tend is closed. For on-time alerts, allow \"Alarms & reminders\" for tend in Android settings.") : null,
+    isPhone ? null : h("h3", {}, "App"),
+    isPhone ? null : check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
+    isPhone ? null : check("autostart", s.autostart, "Start tend when you sign in"),
+  ].filter(Boolean) as Node[]);
   if (!data) return;
   await attempt(() => api.settingsSet({
     reminders: {
@@ -99,7 +100,9 @@ function syncSection(p: Profile): HTMLElement {
           ))
       : h("div", {},
           h("p", {}, h("strong", {}, "Local only"), " · never leaves this device."),
-          h("button", { type: "button", class: "ghost", onclick: closeAnd(() => enableSync(p)) }, "Turn on sync…")),
+          isPhone
+            ? h("p", { class: "hint" }, "Sync on phones is coming in a later update.")
+            : h("button", { type: "button", class: "ghost", onclick: closeAnd(() => enableSync(p)) }, "Turn on sync…")),
   );
 }
 
@@ -178,7 +181,7 @@ function sidebar(): HTMLElement {
       h("option", { value: p.id, selected: p.id === state.profiles!.active },
         `${p.name}${p.sync === "local" ? "  · local" : "  · synced"}`)),
     h("option", { value: "__new" }, "+ New profile…"),
-    h("option", { value: "__join" }, "+ Add a synced profile…"),
+    isPhone ? null : h("option", { value: "__join" }, "+ Add a synced profile…"),
   );
 
   return h("aside", { class: `sidebar${state.navOpen ? " open" : ""}` },

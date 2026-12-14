@@ -27,13 +27,15 @@ pub(crate) struct AppState {
     pub(crate) store: Mutex<Store>,
     pub(crate) settings: Mutex<Settings>,
     data_dir: PathBuf,
-    /// Tells background sync that something changed locally.
-    changes: Mutex<Sender<()>>,
+    /// Tells background sync (and phone reminder scheduling) that something changed.
+    changes: Mutex<Vec<Sender<()>>>,
 }
 
 impl AppState {
     fn changed(&self) {
-        let _ = self.changes.lock().unwrap().send(());
+        for tx in self.changes.lock().unwrap().iter() {
+            let _ = tx.send(());
+        }
     }
 }
 
@@ -68,7 +70,9 @@ fn profile_create(state: State<AppState>, name: String, sync: SyncMode) -> Res<P
 
 #[tauri::command]
 fn profile_update(state: State<AppState>, profile: Profile) -> Res<Profile> {
-    state.profiles.lock().unwrap().update(profile)
+    let p = state.profiles.lock().unwrap().update(profile)?;
+    state.changed();
+    Ok(p)
 }
 
 #[tauri::command]
@@ -235,6 +239,7 @@ fn settings_set(app: tauri::AppHandle, state: State<AppState>, settings: Setting
     let _ = &app;
     settings::save(&state.data_dir, &settings).map_err(|e| e.to_string())?;
     *state.settings.lock().unwrap() = settings.clone();
+    state.changed();
     Ok(settings)
 }
 
@@ -310,7 +315,8 @@ pub fn run() {
                 Some(vec![desktop::HIDDEN_ARG]),
             ));
     }
-    let (changes_tx, changes_rx) = std::sync::mpsc::channel();
+    let (sync_tx, sync_rx) = std::sync::mpsc::channel();
+    let (remind_tx, remind_rx) = std::sync::mpsc::channel();
     builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -324,7 +330,7 @@ pub fn run() {
                 store: Mutex::new(store),
                 settings: Mutex::new(settings),
                 data_dir: dir,
-                changes: Mutex::new(changes_tx),
+                changes: Mutex::new(vec![sync_tx, remind_tx]),
             });
             if app.notification().permission_state()? != tauri_plugin_notification::PermissionState::Granted {
                 let _ = app.notification().request_permission();
@@ -341,8 +347,8 @@ pub fn run() {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
             }
-            reminders::start(app.handle().clone());
-            sync::start(app.handle().clone(), changes_rx);
+            reminders::start(app.handle().clone(), remind_rx);
+            sync::start(app.handle().clone(), sync_rx);
             Ok(())
         })
         .on_window_event(|window, event| {
