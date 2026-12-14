@@ -33,7 +33,7 @@ export function parseQuickAdd(text: string): { title: string; tags: string[]; pr
       const v = m[1].toLowerCase();
       if (v === "today") due = ymd(new Date());
       else if (v === "tomorrow") due = ymd(addDays(new Date(), 1));
-      else if (/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(v)) due = m[1];
+      else if (/^\d{4}-\d{2}-\d{2}(t\d{2}:\d{2})?$/.test(v)) due = v.replace("t", "T");
       else return true;
       return false;
     }

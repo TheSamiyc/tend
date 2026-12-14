@@ -30,6 +30,9 @@ pub struct Profile {
     /// Whether Claude (through MCP) may see this profile.
     #[serde(default = "default_true")]
     pub claude_access: bool,
+    /// Whether this profile's reminders show as notifications.
+    #[serde(default = "default_true")]
+    pub notify: bool,
 }
 
 fn default_color() -> String {
@@ -122,6 +125,7 @@ impl ProfileManager {
             sync,
             sync_folder: None,
             claude_access: sync == SyncMode::Synced || self.registry.profiles.is_empty(),
+            notify: true,
         };
         // Create the database now so a profile always has its file.
         Store::open(self.db_path(&p.id))?;

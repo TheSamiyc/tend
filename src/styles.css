@@ -146,6 +146,8 @@ dialog {
 dialog::backdrop { background: #0005; }
 .dialog-form { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
 .dialog-form h2 { margin: 0 0 4px; font-size: 18px; }
+.dialog-form h3 { margin: 6px 0 0; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.dialog-form > button.ghost { align-self: flex-start; }
 .field { display: flex; flex-direction: column; gap: 4px; border: 0; padding: 0; margin: 0; min-width: 0; flex: 1; }
 .field > span, .field > legend { font-size: 12px; color: var(--muted); padding: 0; }
 .row { display: flex; gap: 10px; align-items: flex-end; }

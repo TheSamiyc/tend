@@ -1,10 +1,16 @@
 //! The desktop and mobile shell. It only forwards calls to `tend-core`, so
 //! the same logic can be reused by the MCP server and by tests.
 
+mod reminders;
+mod settings;
+
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
+use settings::Settings;
 use tauri::{Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tend_core::{
     Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode,
     Task, TaskInput,
@@ -12,10 +18,12 @@ use tend_core::{
 
 type Res<T> = Result<T, tend_core::Error>;
 
-struct AppState {
-    profiles: Mutex<ProfileManager>,
+pub(crate) struct AppState {
+    pub(crate) profiles: Mutex<ProfileManager>,
     /// The active profile's database.
-    store: Mutex<Store>,
+    pub(crate) store: Mutex<Store>,
+    pub(crate) settings: Mutex<Settings>,
+    data_dir: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -163,15 +171,135 @@ fn import_ics(state: State<AppState>, text: String) -> Res<ImportSummary> {
     state.store.lock().unwrap().import_ics(&text)
 }
 
+// ---- settings ----
+
+#[tauri::command]
+fn settings_get(state: State<AppState>) -> Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn settings_set(app: tauri::AppHandle, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
+    #[cfg(desktop)]
+    desktop::apply_autostart(&app, settings.autostart)?;
+    #[cfg(not(desktop))]
+    let _ = &app;
+    settings::save(&state.data_dir, &settings).map_err(|e| e.to_string())?;
+    *state.settings.lock().unwrap() = settings.clone();
+    Ok(settings)
+}
+
+/// Show a sample notification, so you can check they work.
+#[tauri::command]
+fn notification_test(app: tauri::AppHandle) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title("tend")
+        .body("Notifications are working.")
+        .show()
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(desktop)]
+mod desktop {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use tauri::{App, AppHandle, Manager};
+    use tauri_plugin_autostart::ManagerExt;
+
+    pub const HIDDEN_ARG: &str = "--hidden";
+
+    pub fn show_main(app: &AppHandle) {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+
+    pub fn apply_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
+        let al = app.autolaunch();
+        let res = if on { al.enable() } else if al.is_enabled().unwrap_or(false) { al.disable() } else { Ok(()) };
+        res.map_err(|e| format!("could not change start-up setting: {e}"))
+    }
+
+    /// Tray icon with Open and Quit, so tend can keep running for reminders.
+    pub fn setup_tray(app: &App) -> tauri::Result<()> {
+        let open = MenuItem::with_id(app, "open", "Open tend", true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+        let menu = Menu::with_items(app, &[&open, &quit])?;
+        TrayIconBuilder::with_id("main")
+            .icon(app.default_window_icon().unwrap().clone())
+            .tooltip("tend")
+            .menu(&menu)
+            .show_menu_on_left_click(false)
+            .on_menu_event(|app, e| match e.id.as_ref() {
+                "open" => show_main(app),
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, e| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    show_main(tray.app_handle());
+                }
+            })
+            .build(app)?;
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        builder = builder
+            // A second launch just brings the open window forward.
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| desktop::show_main(app)))
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                Some(vec![desktop::HIDDEN_ARG]),
+            ));
+    }
+    builder
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let mgr = ProfileManager::open(&dir)?;
             let store = mgr.open_store(&mgr.active()?.id)?;
-            app.manage(AppState { profiles: Mutex::new(mgr), store: Mutex::new(store) });
+            let settings = settings::load(&dir);
+            app.manage(AppState {
+                profiles: Mutex::new(mgr),
+                store: Mutex::new(store),
+                settings: Mutex::new(settings),
+                data_dir: dir,
+            });
+            if app.notification().permission_state()? != tauri_plugin_notification::PermissionState::Granted {
+                let _ = app.notification().request_permission();
+            }
+            #[cfg(desktop)]
+            {
+                desktop::setup_tray(app)?;
+                // Started at sign-in: stay in the tray.
+                if !std::env::args().any(|a| a == desktop::HIDDEN_ARG) {
+                    desktop::show_main(app.handle());
+                }
+            }
+            #[cfg(mobile)]
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+            }
+            reminders::start(app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let keep = window.state::<AppState>().settings.lock().unwrap().close_to_tray;
+                if keep && cfg!(desktop) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             profiles,
@@ -197,6 +325,9 @@ pub fn run() {
             event_update,
             event_delete,
             import_ics,
+            settings_get,
+            settings_set,
+            notification_test,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tend");

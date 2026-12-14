@@ -59,6 +59,12 @@ CREATE TABLE events (
 );
 CREATE INDEX events_start ON events(start);
 CREATE UNIQUE INDEX events_ics_uid ON events(ics_uid) WHERE ics_uid IS NOT NULL;
+"#, r#"
+-- Reminders already shown, so each one fires once per device.
+CREATE TABLE notified (
+    key TEXT PRIMARY KEY,
+    at TEXT NOT NULL
+);
 "#];
 
 impl Store {
