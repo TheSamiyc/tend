@@ -54,6 +54,25 @@ impl Store {
         since: NaiveDateTime,
         now: NaiveDateTime,
     ) -> Result<Vec<Reminder>> {
+        let all = self.reminders_between(settings, since, now)?;
+        let mut seen = self.conn.prepare_cached("SELECT 1 FROM notified WHERE key = ?1")?;
+        let mut fresh = Vec::new();
+        for r in all {
+            if !seen.exists([&r.key])? {
+                fresh.push(r);
+            }
+        }
+        Ok(fresh)
+    }
+
+    /// Every reminder whose time is in `(since, now]`, shown or not. Phones
+    /// use this to schedule the coming days' reminders ahead of time.
+    pub fn reminders_between(
+        &self,
+        settings: &ReminderSettings,
+        since: NaiveDateTime,
+        now: NaiveDateTime,
+    ) -> Result<Vec<Reminder>> {
         if !settings.enabled {
             return Ok(Vec::new());
         }
@@ -93,15 +112,8 @@ impl Store {
             }
         }
 
-        let mut seen = self.conn.prepare_cached("SELECT 1 FROM notified WHERE key = ?1")?;
-        let mut fresh = Vec::new();
-        for r in out {
-            if !seen.exists([&r.key])? {
-                fresh.push(r);
-            }
-        }
-        fresh.sort_by(|a, b| a.at.cmp(&b.at));
-        Ok(fresh)
+        out.sort_by(|a, b| a.at.cmp(&b.at));
+        Ok(out)
     }
 
     pub fn mark_notified(&self, key: &str) -> Result<()> {
@@ -171,6 +183,8 @@ mod tests {
         let b = s.due_reminders(&cfg, t("2026-12-15T08:49"), t("2026-12-15T08:50")).unwrap();
         assert_eq!((a.len(), b.len()), (1, 1));
         assert_ne!(a[0].key, b[0].key);
+        // Looking ahead a week finds every day's standup.
+        assert_eq!(s.reminders_between(&cfg, t("2026-12-14T00:00"), t("2026-12-21T00:00")).unwrap().len(), 7);
         cfg.enabled = false;
         assert!(s.due_reminders(&cfg, t("2026-12-15T08:49"), t("2026-12-15T08:50")).unwrap().is_empty());
     }
