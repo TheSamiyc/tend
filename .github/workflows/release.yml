@@ -1,0 +1,124 @@
+name: Release
+
+# Publish a new version: Actions → Release → Run workflow, and type the
+# version (for example 0.2.0). This builds the Windows installer, signs it
+# for the in-app updater, and publishes a GitHub release with latest.json,
+# which installed copies of tend check for updates. It also adds a signed
+# Android APK (tend-android.apk) to the same release.
+#
+# Needs these repository secrets (Settings → Secrets and variables → Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           the updater private key
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+#   ANDROID_KEYSTORE                    the Android keystore, base64-encoded
+#   ANDROID_KEYSTORE_PASSWORD           its password
+# The matching updater public key is in src-tauri/tauri.conf.json.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, like 0.2.0 (must be higher than the last one)
+        required: true
+      notes:
+        description: What's new (shown in the update prompt)
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        shell: bash
+        run: |
+          if ! [[ "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like 1.2.3"; exit 1
+          fi
+      - name: Set the version
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/tauri.conf.json";
+            const c = JSON.parse(fs.readFileSync(p, "utf8"));
+            c.version = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");
+          ' "${{ inputs.version }}"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v${{ inputs.version }}
+          releaseName: tend ${{ inputs.version }}
+          releaseBody: ${{ inputs.notes }}
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          # The updater uses the NSIS installer.
+          updaterJsonPreferNsis: true
+
+  android:
+    # After the Windows job, so the release already exists.
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set the version
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/tauri.conf.json";
+            const c = JSON.parse(fs.readFileSync(p, "utf8"));
+            c.version = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");
+          ' "${{ inputs.version }}"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Use the preinstalled Android NDK
+        run: echo "NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Generate the Android project
+        run: |
+          npx tauri android init --ci
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|&\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />|' \
+            src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          python3 scripts/android-release-signing.py
+      - name: Build the signed APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE }}" | base64 -d > "$RUNNER_TEMP/tend.keystore"
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/tend.keystore"
+          npx tauri android build --apk --target aarch64 --ci
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -name "*release*.apk" | head -1)
+          test -n "$apk"
+          cp "$apk" tend-android.apk
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v${{ inputs.version }}" tend-android.apk --clobber

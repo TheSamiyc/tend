@@ -31,7 +31,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx tauri build
+      # Test builds skip the signed update files (those are made by release.yml).
+      - run: npx tauri build --config src-tauri/tauri.ci.conf.json
       - uses: actions/upload-artifact@v4
         with:
           name: tend-windows-installer
@@ -70,6 +71,9 @@ jobs:
           sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|&\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />|' \
             src-tauri/gen/android/app/src/main/AndroidManifest.xml
           grep -c SCHEDULE_EXACT_ALARM src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          # Check the release-signing patch still fits the generated project
+          # (the debug build below doesn't use it).
+          python3 scripts/android-release-signing.py
       - run: npx tauri android build --debug --apk --target aarch64 --ci
       - uses: actions/upload-artifact@v4
         with:

@@ -31,7 +31,9 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 /** Show a message at the bottom of the window for a few seconds. */
 export function toast(message: string) {
   const el = h("div", { class: "toast", role: "status" }, message);
-  document.body.append(el);
+  // Inside the topmost open dialog, if any, so it isn't hidden behind it.
+  const dialogs = document.querySelectorAll("dialog[open]");
+  (dialogs[dialogs.length - 1] ?? document.body).append(el);
   setTimeout(() => el.remove(), 3500);
 }
 

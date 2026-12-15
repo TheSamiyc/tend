@@ -6,6 +6,7 @@ import { addonViews, notifyAddons, showAddon, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
 import { renderTasks, TaskFilter } from "./tasks";
 import { renderCalendar } from "./calendar";
+import { startUpdateChecks, updatesSection } from "./updates";
 
 export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "addon"; id: string };
 
@@ -85,6 +86,7 @@ async function settingsDialog() {
   const s = await attempt(() => api.settingsGet());
   if (!s) return;
   const snippet = isPhone ? null : await attempt(() => api.mcpConfig());
+  const updates = await updatesSection();
   const check = (name: string, on: boolean, label: string) =>
     h("label", { class: "check" }, h("input", { type: "checkbox", name, checked: on }), h("span", {}, label));
   const data = await dialog("Settings", [
@@ -102,6 +104,7 @@ async function settingsDialog() {
     h("h3", {}, "Addons"),
     h("p", { class: "hint" }, "Add features, themes and connections to other apps. Each profile chooses its own addons."),
     h("button", { type: "button", class: "ghost", onclick: () => manageAddons() }, "Manage addons…"),
+    ...updates,
     ...(snippet ? claudeSection(snippet) : []),
   ].filter(Boolean) as Node[]);
   if (!data) return;
@@ -274,6 +277,7 @@ async function render() {
 }
 
 attempt(refresh);
+startUpdateChecks();
 // Another device's edits arrived for the open profile.
 listen("data-changed", () => attempt(refresh));
 addEventListener("tend-data-changed", () => attempt(refresh));

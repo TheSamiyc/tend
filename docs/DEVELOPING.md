@@ -110,3 +110,35 @@ How to write one is in [ADDONS.md](ADDONS.md). How it works inside:
   Rust side. `addon_fetch` uses the OS certificate store on desktop.
 - Theme CSS is injected into tend's own page as a `<style>`, so it can
   restyle anything but can't run code.
+
+## Releases and updates
+
+Installed copies of tend (Windows) check
+`https://github.com/TheSamiyc/tend/releases/latest/download/latest.json`
+shortly after starting and every 12 hours, and offer to install a newer
+version. Settings → Updates has a "Check for updates" button too. An update
+only installs if it is signed with the updater key; the public half is in
+`tauri.conf.json` under `plugins.updater.pubkey`.
+
+To publish a version: Actions → **Release** → Run workflow, enter the version
+(higher than the last one, like `0.2.0`) and optional notes. The workflow
+builds and signs the installer and publishes the GitHub release with
+`latest.json`. It needs the repository secrets `TAURI_SIGNING_PRIVATE_KEY`
+and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Releases have to be downloadable
+without signing in, so the repository must be public.
+
+On Android, tend checks the same `latest.json` and, when there's a newer
+version, opens `tend-android.apk` from that release so Android can download
+and install it (Android doesn't allow apps to update themselves silently
+outside an app store). The APK is signed with the release keystore from the
+`ANDROID_KEYSTORE` (base64) and `ANDROID_KEYSTORE_PASSWORD` secrets, key alias
+`tend`; `scripts/android-release-signing.py` adds the signing settings to the
+generated Android project. Every APK must be signed with that same keystore,
+or Android refuses to install it over the old one.
+
+If the private key is lost, make a new pair with `npx tauri signer generate`,
+put the new public key in `tauri.conf.json`, and everyone has to install the
+next version by hand once.
+
+CI builds (`ci.yml`) skip the signed update files using
+`src-tauri/tauri.ci.conf.json`, so they don't need the key.
