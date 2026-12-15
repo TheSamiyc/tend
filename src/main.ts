@@ -247,6 +247,13 @@ function sidebar(): HTMLElement {
       switcher,
       h("button", { class: "icon", title: "Profile settings", "aria-label": "Profile settings", onclick: () => profileDialog(profile) }, icon("settings")),
     ),
+    h("form", { class: "search", role: "search", onsubmit: (e: Event) => {
+      e.preventDefault();
+      const q = String(new FormData(e.currentTarget as HTMLFormElement).get("q") ?? "").trim();
+      if (q) go({ kind: "tasks", filter: { kind: "search", query: q } });
+    } },
+      h("input", { name: "q", type: "search", placeholder: "Search", "aria-label": "Search tasks and events",
+        value: v.kind === "tasks" && v.filter.kind === "search" ? v.filter.query : "" })),
     h("nav", {},
       nav("Today", isTasks("today"), () => go({ kind: "tasks", filter: { kind: "today" } })),
       nav("Upcoming", isTasks("upcoming"), () => go({ kind: "tasks", filter: { kind: "upcoming" } })),

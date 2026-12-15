@@ -327,6 +327,23 @@ impl Store {
         Ok(())
     }
 
+    /// Events (series and single ones, not cancelled occurrences) matching
+    /// `where_sql`, newest start first.
+    pub(crate) fn query_events(
+        &self,
+        where_sql: &str,
+        args: &[&dyn rusqlite::ToSql],
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        let sql = format!(
+            "SELECT {EVENT_COLS} FROM events WHERE deleted = 0 AND cancelled = 0 AND ({where_sql}) \
+             ORDER BY start DESC LIMIT {limit}"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(args, event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn event_id_by_uid(&self, uid: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT id FROM events WHERE ics_uid = ?1", [uid], |r| r.get(0)).optional()?)
     }

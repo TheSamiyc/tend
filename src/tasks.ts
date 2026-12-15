@@ -1,17 +1,24 @@
-import { api, Task, taskToInput } from "./api";
+import { api, CalEvent, Task, taskToInput } from "./api";
 import {
   addDays, attempt, closeDialogOf, confirmDialog, dialog, field, formatDuration, friendlyDue, h, isOverdue, parseDuration,
   repeatLabel, repeatSelect, startOfDay, toast, ymd,
 } from "./dom";
 import { lists, refresh } from "./main";
 import { icon } from "./icons";
+import { editEvent } from "./calendar";
+
+/** Open an event found by search: the whole event, or series. */
+function openEvent(e: CalEvent) {
+  editEvent({ event: e, start: e.start, end: e.end ?? e.start, recurrence_id: null });
+}
 
 export type TaskFilter =
   | { kind: "today" }
   | { kind: "upcoming" }
   | { kind: "all" }
   | { kind: "list"; id: string }
-  | { kind: "tag"; tag: string };
+  | { kind: "tag"; tag: string }
+  | { kind: "search"; query: string };
 
 const PRIORITIES = ["None", "Low", "Medium", "High"];
 
@@ -44,7 +51,7 @@ export function parseQuickAdd(text: string): { title: string; tags: string[]; pr
   return { title: words.join(" "), tags, priority, due };
 }
 
-async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[] }> {
+async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[]; events?: CalEvent[] }> {
   const today = startOfDay(new Date());
   switch (filter.kind) {
     case "today": {
@@ -63,6 +70,10 @@ async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[] 
       };
     case "tag":
       return { title: `#${filter.tag}`, tasks: await api.tasksWithTag(filter.tag) };
+    case "search": {
+      const r = await api.search(filter.query);
+      return { title: `Search: ${filter.query}`, tasks: r.tasks, events: r.events };
+    }
   }
 }
 
@@ -171,7 +182,7 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
 }
 
 export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
-  const { title, tasks } = await load(filter);
+  const { title, tasks, events } = await load(filter);
   const byParent = new Map<string, Task[]>();
   for (const t of tasks) if (t.parent_id) byParent.set(t.parent_id, [...(byParent.get(t.parent_id) ?? []), t]);
   const ids = new Set(tasks.map((t) => t.id));
@@ -221,12 +232,27 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
       h("span", {}, "Show completed")) : null,
   );
 
+  const searching = filter.kind === "search";
+  const found = events ?? [];
   main.replaceChildren(
     header,
-    form,
+    searching ? "" : form,
     roots.length
       ? h("ul", { class: "task-list" }, ...roots.map((t) => taskRow(t, byParent.get(t.id) ?? [])))
-      : h("p", { class: "empty" }, filter.kind === "today" ? "Nothing due today." : "No tasks here yet."),
+      : h("p", { class: "empty" },
+          searching ? (found.length ? "No tasks match." : "Nothing matches.")
+          : filter.kind === "today" ? "Nothing due today." : "No tasks here yet."),
+    searching && found.length ? h("h2", { class: "section-title" }, "Events") : "",
+    searching && found.length
+      ? h("ul", { class: "task-list" }, ...found.map((e) => h("li", { class: "task" },
+          h("button", { class: "task-main", onclick: () => openEvent(e) },
+            h("span", { class: "task-body" },
+              h("span", { class: "task-title" }, e.title),
+              h("span", { class: "task-meta" },
+                h("span", { class: "chip" }, friendlyDue(e.start)),
+                e.rrule ? h("span", { class: "chip" }, "↻ " + repeatLabel(e.rrule)) : null,
+                e.location ? h("span", { class: "chip" }, e.location) : null))))))
+      : "",
   );
   if (refocusQuickAdd) {
     refocusQuickAdd = false;

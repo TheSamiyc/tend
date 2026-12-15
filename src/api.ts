@@ -182,6 +182,7 @@ export const api = {
   tasks: (listId: string | null, includeCompleted: boolean) =>
     invoke<Task[]>("tasks", { listId, includeCompleted }),
   tasksWithTag: (tag: string) => invoke<Task[]>("tasks_with_tag", { tag }),
+  search: (query: string) => invoke<{ tasks: Task[]; events: CalEvent[] }>("search", { query }),
   tasksToday: (until: string) => invoke<Task[]>("tasks_today", { until }),
   tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
   tags: () => invoke<string[]>("tags"),

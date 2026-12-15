@@ -180,7 +180,7 @@ claude mcp add tend -- "C:\Program Files\tend\tend.exe" --mcp
 
 Tools: `list_profiles`, `agenda`, `list_tasks`, `list_lists`, `create_list`,
 `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
-`create_event`, `update_event`, `delete_event`. Every tool takes an optional
+`create_event`, `update_event`, `delete_event`, `search`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.
 
 Only profiles with "Let Claude see this profile" are visible; others act as

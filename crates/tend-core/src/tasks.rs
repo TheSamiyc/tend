@@ -225,7 +225,7 @@ impl Store {
         Ok(())
     }
 
-    fn query_tasks(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Task>> {
+    pub(crate) fn query_tasks(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Task>> {
         let sql = format!(
             "SELECT {TASK_COLS} FROM tasks WHERE deleted = 0 AND ({where_sql}) \
              ORDER BY completed_at IS NOT NULL, due IS NULL, due, priority DESC, position, created_at"

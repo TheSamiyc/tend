@@ -21,6 +21,12 @@
     tags: () => [],
     tasks_due_between: () => db.tasks,
     tasks_today: () => db.tasks,
+    search: ({ query }) => ({
+      tasks: db.tasks.filter((t) => t.title.toLowerCase().includes(query.toLowerCase())),
+      events: query.toLowerCase().includes("dentist")
+        ? [{ id: "e9", title: "Dentist", notes: "", location: "Main St", start: "2026-12-20T10:00", end: null, all_day: false, rrule: null, ics_uid: null }]
+        : [],
+    }),
     tasks: () => db.tasks,
     task_update: ({ id, input }) => ({ id, completed_at: null, created_at: "x", ...input }),
     task_create: ({ input }) => ({ id: "new", completed_at: null, created_at: "x", notes: "", list_id: null, parent_id: null, rrule: null, ...input }),

@@ -141,6 +141,11 @@ fn tasks_with_tag(state: State<AppState>, tag: String) -> Res<Vec<Task>> {
 }
 
 #[tauri::command]
+fn search(state: State<AppState>, query: String) -> Res<tend_core::SearchResults> {
+    state.store.lock().unwrap().search(&query, 100)
+}
+
+#[tauri::command]
 fn tasks_today(state: State<AppState>, until: String) -> Res<Vec<Task>> {
     state.store.lock().unwrap().tasks_today(&until)
 }
@@ -547,6 +552,7 @@ pub fn run() {
             tasks_with_tag,
             tasks_due_between,
             tasks_today,
+            search,
             tags,
             task_create,
             task_update,

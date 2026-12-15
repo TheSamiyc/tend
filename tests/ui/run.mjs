@@ -200,6 +200,22 @@ test("A task can have a start date, a deadline and an estimate", async () => {
   assert((await calls(page, "tasks_today")).length > 0, "Today should load from tasks_today");
 });
 
+test("Search finds tasks and events", async () => {
+  const { page, errors } = await open();
+  const box = page.getByRole("searchbox", { name: "Search tasks and events" });
+  await box.fill("water");
+  await box.press("Enter");
+  await page.getByRole("heading", { name: "Search: water" }).waitFor();
+  assert(await page.getByText("Water plants").isVisible(), "task not shown");
+  await box.fill("dentist");
+  await box.press("Enter");
+  await page.getByRole("heading", { name: "Search: dentist" }).waitFor();
+  await page.getByText("No tasks match.").waitFor();
+  await page.getByRole("button", { name: /Dentist/ }).click();
+  await page.getByRole("heading", { name: "Edit event" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();

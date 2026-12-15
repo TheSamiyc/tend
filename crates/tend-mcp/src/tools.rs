@@ -161,6 +161,18 @@ impl Server {
                 let l = st.create_list(req(args, "name")?).map_err(s)?;
                 Ok(json!({"id": l.id, "name": l.name}))
             }
+            "search" => {
+                let (_, st) = self.profile(args)?;
+                let r = st.search(req(args, "query")?, 50).map_err(s)?;
+                let lists = st.lists().map_err(s)?;
+                Ok(json!({
+                    "tasks": r.tasks.iter().map(|t| task_json(t, &lists)).collect::<Vec<_>>(),
+                    "events": r.events.iter().map(|e| json!({
+                        "id": e.id, "title": e.title, "start": e.start, "end": e.end, "all_day": e.all_day,
+                        "location": e.location, "notes": e.notes, "repeat": e.rrule, "time_zone": e.tz,
+                    })).collect::<Vec<_>>(),
+                }))
+            }
             "list_tasks" => {
                 let (_, st) = self.profile(args)?;
                 let include_completed = args.get("include_completed").and_then(Value::as_bool).unwrap_or(false);
@@ -476,6 +488,15 @@ pub fn definitions() -> Vec<Value> {
             true,
             false,
         ),
+        tool(
+            "search",
+            "Search",
+            "Find tasks (title, notes, tags) and events (title, notes, location) containing every word of the query.",
+            json!({ "query": { "type": "string" } }),
+            &["query"],
+            true,
+            false,
+        ),
         tool("list_lists", "List task lists", "List the task lists in a profile.", json!({}), &[], true, false),
         tool(
             "create_list",
@@ -556,7 +577,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 14);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -578,6 +599,7 @@ mod tests {
         assert_eq!(t["due"], Value::Null);
         assert_eq!(t["priority"], "high");
         assert_eq!(ok(&srv, "list_tasks", json!({"tag": "#errands"})).as_array().unwrap().len(), 1);
+        assert_eq!(ok(&srv, "search", json!({"query": "errands"}))["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);
         assert_eq!(ok(&srv, "list_tasks", json!({})).as_array().unwrap().len(), 0);
 
