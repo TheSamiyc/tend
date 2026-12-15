@@ -22,18 +22,27 @@ fn s(e: impl std::fmt::Display) -> String {
 
 /// The sample addons that come with tend, installable with one click.
 const SAMPLES: &[(&str, &[(&str, &str)])] = &[
-    ("midnight", &[
-        ("manifest.json", include_str!("../../addons/midnight/manifest.json")),
-        ("theme.css", include_str!("../../addons/midnight/theme.css")),
-    ]),
-    ("day-summary", &[
-        ("manifest.json", include_str!("../../addons/day-summary/manifest.json")),
-        ("main.js", include_str!("../../addons/day-summary/main.js")),
-    ]),
-    ("public-holidays", &[
-        ("manifest.json", include_str!("../../addons/public-holidays/manifest.json")),
-        ("main.js", include_str!("../../addons/public-holidays/main.js")),
-    ]),
+    (
+        "midnight",
+        &[
+            ("manifest.json", include_str!("../../addons/midnight/manifest.json")),
+            ("theme.css", include_str!("../../addons/midnight/theme.css")),
+        ],
+    ),
+    (
+        "day-summary",
+        &[
+            ("manifest.json", include_str!("../../addons/day-summary/manifest.json")),
+            ("main.js", include_str!("../../addons/day-summary/main.js")),
+        ],
+    ),
+    (
+        "public-holidays",
+        &[
+            ("manifest.json", include_str!("../../addons/public-holidays/manifest.json")),
+            ("main.js", include_str!("../../addons/public-holidays/main.js")),
+        ],
+    ),
 ];
 
 #[derive(Serialize)]
@@ -174,19 +183,13 @@ pub async fn addon_fetch(
         return Err("only http and https addresses are allowed".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(20)));
+        let config =
+            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(20)));
         // Desktop trusts the OS certificate store; Android uses the bundled roots.
         #[cfg(desktop)]
-        let config = config.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
-        let agent: ureq::Agent = config
-            .build()
-            .into();
+        let config = config
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
+        let agent: ureq::Agent = config.build().into();
         let method = method.unwrap_or_else(|| "GET".into()).to_uppercase();
         let mut req = ureq::http::Request::builder().method(method.as_str()).uri(&url);
         for (k, v) in headers.unwrap_or_default() {
@@ -196,11 +199,7 @@ pub async fn addon_fetch(
         let mut res = agent.run(req).map_err(s)?;
         let status = res.status().as_u16();
         let mut text = String::new();
-        res.body_mut()
-            .as_reader()
-            .take(MAX_BODY)
-            .read_to_string(&mut text)
-            .map_err(s)?;
+        res.body_mut().as_reader().take(MAX_BODY).read_to_string(&mut text).map_err(s)?;
         Ok(FetchResponse { status, body: text })
     })
     .await

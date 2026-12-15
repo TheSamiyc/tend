@@ -81,8 +81,7 @@ impl TaskInput {
     }
 }
 
-const TASK_COLS: &str =
-    "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at";
+const TASK_COLS: &str = "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at";
 
 fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -104,12 +103,9 @@ impl Store {
     // ---- lists ----
 
     pub fn lists(&self) -> Result<Vec<List>> {
-        let mut st = self.conn.prepare(
-            "SELECT id, name, color FROM lists WHERE deleted = 0 ORDER BY position, created_at",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok(List { id: r.get(0)?, name: r.get(1)?, color: r.get(2)? })
-        })?;
+        let mut st =
+            self.conn.prepare("SELECT id, name, color FROM lists WHERE deleted = 0 ORDER BY position, created_at")?;
+        let rows = st.query_map([], |r| Ok(List { id: r.get(0)?, name: r.get(1)?, color: r.get(2)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -120,9 +116,7 @@ impl Store {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_stamp();
-        let pos: i64 = self
-            .conn
-            .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM lists", [], |r| r.get(0))?;
+        let pos: i64 = self.conn.query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM lists", [], |r| r.get(0))?;
         self.conn.execute(
             "INSERT INTO lists (id, name, position, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
             params![id, name, pos, now],
@@ -148,27 +142,17 @@ impl Store {
     /// Delete a list and every task in it.
     pub fn delete_list(&self, id: &str) -> Result<()> {
         let now = now_stamp();
-        self.conn.execute(
-            "UPDATE lists SET deleted = 1, updated_at = ?2 WHERE id = ?1",
-            params![id, now],
-        )?;
-        self.conn.execute(
-            "UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE list_id = ?1",
-            params![id, now],
-        )?;
+        self.conn.execute("UPDATE lists SET deleted = 1, updated_at = ?2 WHERE id = ?1", params![id, now])?;
+        self.conn.execute("UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE list_id = ?1", params![id, now])?;
         Ok(())
     }
 
     // ---- tasks ----
 
     fn fill_tags(&self, tasks: &mut [Task]) -> Result<()> {
-        let mut st = self
-            .conn
-            .prepare_cached("SELECT tag FROM task_tags WHERE task_id = ?1 ORDER BY tag")?;
+        let mut st = self.conn.prepare_cached("SELECT tag FROM task_tags WHERE task_id = ?1 ORDER BY tag")?;
         for t in tasks.iter_mut() {
-            t.tags = st
-                .query_map([&t.id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+            t.tags = st.query_map([&t.id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         }
         Ok(())
     }
@@ -179,9 +163,7 @@ impl Store {
              ORDER BY completed_at IS NOT NULL, due IS NULL, due, priority DESC, position, created_at"
         );
         let mut st = self.conn.prepare(&sql)?;
-        let mut tasks: Vec<Task> = st
-            .query_map(args, task_from_row)?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut tasks: Vec<Task> = st.query_map(args, task_from_row)?.collect::<rusqlite::Result<_>>()?;
         self.fill_tags(&mut tasks)?;
         Ok(tasks)
     }
@@ -215,11 +197,7 @@ impl Store {
     pub fn task(&self, id: &str) -> Result<Task> {
         let mut t = self
             .conn
-            .query_row(
-                &format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1 AND deleted = 0"),
-                [id],
-                task_from_row,
-            )
+            .query_row(&format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1 AND deleted = 0"), [id], task_from_row)
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("task {id}")))?;
         self.fill_tags(std::slice::from_mut(&mut t))?;
@@ -238,8 +216,7 @@ impl Store {
     fn set_tags(&self, id: &str, tags: &[String]) -> Result<()> {
         self.conn.execute("DELETE FROM task_tags WHERE task_id = ?1", [id])?;
         for tag in tags {
-            self.conn
-                .execute("INSERT INTO task_tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
+            self.conn.execute("INSERT INTO task_tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
         }
         Ok(())
     }
@@ -267,7 +244,17 @@ impl Store {
         self.conn.execute(
             "INSERT INTO tasks (id, list_id, parent_id, title, notes, due, priority, rrule, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-            params![id, input.list_id, input.parent_id, input.title, input.notes, input.due, input.priority, input.rrule, now],
+            params![
+                id,
+                input.list_id,
+                input.parent_id,
+                input.title,
+                input.notes,
+                input.due,
+                input.priority,
+                input.rrule,
+                now
+            ],
         )?;
         self.set_tags(&id, &input.tags)?;
         self.task(&id)
@@ -279,7 +266,17 @@ impl Store {
         let n = self.conn.execute(
             "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, due = ?6, \
              priority = ?7, rrule = ?8, updated_at = ?9 WHERE id = ?1 AND deleted = 0",
-            params![id, input.list_id, input.parent_id, input.title, input.notes, input.due, input.priority, input.rrule, now_stamp()],
+            params![
+                id,
+                input.list_id,
+                input.parent_id,
+                input.title,
+                input.notes,
+                input.due,
+                input.priority,
+                input.rrule,
+                now_stamp()
+            ],
         )?;
         if n == 0 {
             return Err(Error::NotFound(format!("task {id}")));
@@ -323,18 +320,13 @@ impl Store {
                 return self.task(id);
             }
         }
-        self.conn.execute(
-            "UPDATE tasks SET completed_at = ?2, updated_at = ?2 WHERE id = ?1",
-            params![id, now],
-        )?;
+        self.conn.execute("UPDATE tasks SET completed_at = ?2, updated_at = ?2 WHERE id = ?1", params![id, now])?;
         self.task(id)
     }
 
     pub fn reopen_task(&self, id: &str) -> Result<Task> {
-        self.conn.execute(
-            "UPDATE tasks SET completed_at = NULL, updated_at = ?2 WHERE id = ?1",
-            params![id, now_stamp()],
-        )?;
+        self.conn
+            .execute("UPDATE tasks SET completed_at = NULL, updated_at = ?2 WHERE id = ?1", params![id, now_stamp()])?;
         self.task(id)
     }
 }
@@ -391,9 +383,8 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let future = crate::time::today() + chrono::Duration::days(3);
         let due = future.format("%Y-%m-%d").to_string();
-        let t = s
-            .create_task(TaskInput { due: Some(due), rrule: Some("FREQ=WEEKLY".into()), ..input("Bins") })
-            .unwrap();
+        let t =
+            s.create_task(TaskInput { due: Some(due), rrule: Some("FREQ=WEEKLY".into()), ..input("Bins") }).unwrap();
         let sub = s.create_task(TaskInput { parent_id: Some(t.id.clone()), ..input("Recycling") }).unwrap();
         s.complete_task(&sub.id).unwrap();
         let t = s.complete_task(&t.id).unwrap();

@@ -10,7 +10,8 @@ pub struct Store {
     pub(crate) conn: Connection,
 }
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE lists (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -59,13 +60,15 @@ CREATE TABLE events (
 );
 CREATE INDEX events_start ON events(start);
 CREATE UNIQUE INDEX events_ics_uid ON events(ics_uid) WHERE ics_uid IS NOT NULL;
-"#, r#"
+"#,
+    r#"
 -- Reminders already shown, so each one fires once per device.
 CREATE TABLE notified (
     key TEXT PRIMARY KEY,
     at TEXT NOT NULL
 );
-"#];
+"#,
+];
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {

@@ -95,22 +95,14 @@ impl Event {
     }
 
     fn occurrence(&self, start: NaiveDateTime, len: Duration) -> Occurrence {
-        Occurrence {
-            event: self.clone(),
-            start: format(start, self.all_day),
-            end: format(start + len, self.all_day),
-        }
+        Occurrence { event: self.clone(), start: format(start, self.all_day), end: format(start + len, self.all_day) }
     }
 }
 
 impl Store {
     pub fn event(&self, id: &str) -> Result<Event> {
         self.conn
-            .query_row(
-                &format!("SELECT {EVENT_COLS} FROM events WHERE id = ?1 AND deleted = 0"),
-                [id],
-                event_from_row,
-            )
+            .query_row(&format!("SELECT {EVENT_COLS} FROM events WHERE id = ?1 AND deleted = 0"), [id], event_from_row)
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("event {id}")))
     }
@@ -135,7 +127,17 @@ impl Store {
         let n = self.conn.execute(
             "UPDATE events SET title = ?2, notes = ?3, location = ?4, start = ?5, end = ?6, \
              all_day = ?7, rrule = ?8, deleted = 0, updated_at = ?9 WHERE id = ?1",
-            params![id, input.title, input.notes, input.location, input.start, input.end, input.all_day, input.rrule, now_stamp()],
+            params![
+                id,
+                input.title,
+                input.notes,
+                input.location,
+                input.start,
+                input.end,
+                input.all_day,
+                input.rrule,
+                now_stamp()
+            ],
         )?;
         if n == 0 {
             return Err(Error::NotFound(format!("event {id}")));
@@ -144,31 +146,22 @@ impl Store {
     }
 
     pub fn delete_event(&self, id: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE events SET deleted = 1, updated_at = ?2 WHERE id = ?1",
-            params![id, now_stamp()],
-        )?;
+        self.conn.execute("UPDATE events SET deleted = 1, updated_at = ?2 WHERE id = ?1", params![id, now_stamp()])?;
         Ok(())
     }
 
     pub(crate) fn event_id_by_uid(&self, uid: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row("SELECT id FROM events WHERE ics_uid = ?1", [uid], |r| r.get(0))
-            .optional()?)
+        Ok(self.conn.query_row("SELECT id FROM events WHERE ics_uid = ?1", [uid], |r| r.get(0)).optional()?)
     }
 
     /// Every occurrence that overlaps `[from, to)`, sorted by start.
     pub fn events_between(&self, from: &str, to: &str) -> Result<Vec<Occurrence>> {
         let from_dt = parse(from)?;
         let to_dt = parse(to)?;
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {EVENT_COLS} FROM events WHERE deleted = 0 AND start < ?1"
-        ))?;
+        let mut st = self.conn.prepare(&format!("SELECT {EVENT_COLS} FROM events WHERE deleted = 0 AND start < ?1"))?;
         // Compare as strings: dates sort before same-day times, which is what we want.
-        let events: Vec<Event> = st
-            .query_map([format(to_dt, false)], event_from_row)?
-            .collect::<rusqlite::Result<_>>()?;
+        let events: Vec<Event> =
+            st.query_map([format(to_dt, false)], event_from_row)?.collect::<rusqlite::Result<_>>()?;
 
         let mut out = Vec::new();
         for ev in events {

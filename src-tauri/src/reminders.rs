@@ -42,12 +42,7 @@ fn check(app: &AppHandle, since: NaiveDateTime, now: NaiveDateTime) {
         };
         let tag = if profiles_count(app) > 1 { format!(" ({})", p.name) } else { String::new() };
         for r in due {
-            let shown = app
-                .notification()
-                .builder()
-                .title(format!("{}{tag}", r.title))
-                .body(&r.body)
-                .show();
+            let shown = app.notification().builder().title(format!("{}{tag}", r.title)).body(&r.body).show();
             match shown {
                 Ok(()) => {
                     let _ = store.mark_notified(&r.key);

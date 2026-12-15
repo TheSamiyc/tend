@@ -75,11 +75,8 @@ impl ProfileManager {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(root.join("profiles"))?;
         let path = root.join("profiles.json");
-        let registry = if path.exists() {
-            serde_json::from_str(&fs::read_to_string(&path)?)?
-        } else {
-            Registry::default()
-        };
+        let registry =
+            if path.exists() { serde_json::from_str(&fs::read_to_string(&path)?)? } else { Registry::default() };
         let mut mgr = Self { root, registry };
         if mgr.registry.device_id.is_none() {
             mgr.registry.device_id = Some(uuid::Uuid::new_v4().to_string());
@@ -106,21 +103,13 @@ impl ProfileManager {
     }
 
     pub fn get(&self, id: &str) -> Result<&Profile> {
-        self.registry
-            .profiles
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| Error::NotFound(format!("profile {id}")))
+        self.registry.profiles.iter().find(|p| p.id == id).ok_or_else(|| Error::NotFound(format!("profile {id}")))
     }
 
     pub fn active(&self) -> Result<&Profile> {
         match &self.registry.active {
             Some(id) => self.get(id),
-            None => self
-                .registry
-                .profiles
-                .first()
-                .ok_or_else(|| Error::NotFound("no profiles".into())),
+            None => self.registry.profiles.first().ok_or_else(|| Error::NotFound("no profiles".into())),
         }
     }
 
@@ -180,7 +169,13 @@ impl ProfileManager {
     }
 
     /// Turn an addon on or off for a profile, with the permissions it may use.
-    pub fn set_addon(&mut self, id: &str, manifest: &crate::addons::Manifest, enabled: bool, permissions: &[String]) -> Result<Profile> {
+    pub fn set_addon(
+        &mut self,
+        id: &str,
+        manifest: &crate::addons::Manifest,
+        enabled: bool,
+        permissions: &[String],
+    ) -> Result<Profile> {
         let grant = crate::addons::AddonGrant { enabled, permissions: crate::addons::clamp(manifest, permissions) };
         let slot = self.slot(id)?;
         slot.addons.insert(manifest.id.clone(), grant);
@@ -210,11 +205,7 @@ impl ProfileManager {
     }
 
     fn slot(&mut self, id: &str) -> Result<&mut Profile> {
-        self.registry
-            .profiles
-            .iter_mut()
-            .find(|p| p.id == id)
-            .ok_or_else(|| Error::NotFound(format!("profile {id}")))
+        self.registry.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| Error::NotFound(format!("profile {id}")))
     }
 
     fn store_key(&self, id: &str, key: &SyncKey) -> Result<()> {
@@ -292,9 +283,8 @@ impl ProfileManager {
         let (SyncMode::Synced, Some(folder)) = (p.sync, p.sync_folder.as_deref()) else {
             return Ok(None);
         };
-        let key = self
-            .sync_key(id)?
-            .ok_or_else(|| Error::Invalid(format!("{}: sync password needed again", p.name)))?;
+        let key =
+            self.sync_key(id)?.ok_or_else(|| Error::Invalid(format!("{}: sync password needed again", p.name)))?;
         let report = self.open_store(id)?.sync_folder(Path::new(folder), &key, self.device_id())?;
         self.slot(id)?.last_synced = Some(crate::time::now_stamp());
         self.save()?;
@@ -348,7 +338,10 @@ mod tests {
         assert_ne!(a.device_id(), b.device_id());
 
         let pa = a.active().unwrap().clone();
-        a.open_store(&pa.id).unwrap().create_task(crate::TaskInput { title: "From A".into(), ..Default::default() }).unwrap();
+        a.open_store(&pa.id)
+            .unwrap()
+            .create_task(crate::TaskInput { title: "From A".into(), ..Default::default() })
+            .unwrap();
         let pa = a.enable_sync(&pa.id, sync_dir.path(), "correct horse").unwrap();
         assert_eq!(pa.sync, SyncMode::Synced);
         a.sync_profile(&pa.id).unwrap();
@@ -392,8 +385,7 @@ mod tests {
         let b = mgr.create("Private", SyncMode::Local).unwrap().id;
         let sa = mgr.open_store(&a).unwrap();
         let sb = mgr.open_store(&b).unwrap();
-        sa.create_task(crate::TaskInput { title: "only in A".into(), ..Default::default() })
-            .unwrap();
+        sa.create_task(crate::TaskInput { title: "only in A".into(), ..Default::default() }).unwrap();
         assert_eq!(sa.tasks(None, true).unwrap().len(), 1);
         assert_eq!(sb.tasks(None, true).unwrap().len(), 0);
     }

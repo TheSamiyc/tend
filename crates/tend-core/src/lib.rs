@@ -24,8 +24,8 @@ pub fn time_parse(s: &str) -> Result<chrono::NaiveDateTime> {
 pub use error::{Error, Result};
 pub use events::{Event, EventInput, Occurrence};
 pub use ics::ImportSummary;
-pub use reminders::{Reminder, ReminderSettings};
 pub use profiles::{Profile, ProfileManager, SyncMode};
+pub use reminders::{Reminder, ReminderSettings};
 pub use store::Store;
 pub use sync::SyncReport;
 pub use tasks::{List, Task, TaskInput};

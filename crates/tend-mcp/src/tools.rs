@@ -32,9 +32,7 @@ fn opt_field(args: &Value, key: &str) -> Option<Option<String>> {
 }
 
 fn tags_arg(args: &Value) -> Option<Vec<String>> {
-    args.get("tags").and_then(Value::as_array).map(|a| {
-        a.iter().filter_map(Value::as_str).map(str::to_string).collect()
-    })
+    args.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
 }
 
 fn profile_json(p: &Profile, active: &str) -> Value {
@@ -97,11 +95,11 @@ impl Server {
         }
         let names = || visible.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
         let p = match str_arg(args, "profile") {
-            Some(want) => visible
-                .iter()
-                .find(|p| p.id == want || p.name.eq_ignore_ascii_case(want))
-                .copied()
-                .ok_or_else(|| format!("No profile called \"{want}\" is shared with Claude. Shared profiles: {}", names()))?,
+            Some(want) => {
+                visible.iter().find(|p| p.id == want || p.name.eq_ignore_ascii_case(want)).copied().ok_or_else(
+                    || format!("No profile called \"{want}\" is shared with Claude. Shared profiles: {}", names()),
+                )?
+            }
             None => {
                 let active = mgr.active().map_err(s)?;
                 if active.claude_access {
@@ -138,11 +136,21 @@ impl Server {
             "list_profiles" => {
                 let mgr = self.manager()?;
                 let active = mgr.active().map_err(s)?.id.clone();
-                Ok(json!(mgr.list().iter().filter(|p| p.claude_access).map(|p| profile_json(p, &active)).collect::<Vec<_>>()))
+                Ok(json!(mgr
+                    .list()
+                    .iter()
+                    .filter(|p| p.claude_access)
+                    .map(|p| profile_json(p, &active))
+                    .collect::<Vec<_>>()))
             }
             "list_lists" => {
                 let (_, st) = self.profile(args)?;
-                Ok(json!(st.lists().map_err(s)?.iter().map(|l| json!({"id": l.id, "name": l.name})).collect::<Vec<_>>()))
+                Ok(json!(st
+                    .lists()
+                    .map_err(s)?
+                    .iter()
+                    .map(|l| json!({"id": l.id, "name": l.name}))
+                    .collect::<Vec<_>>()))
             }
             "create_list" => {
                 let (_, st) = self.profile(args)?;
@@ -198,13 +206,27 @@ impl Server {
                     rrule: cur.rrule.clone(),
                     tags: cur.tags.clone(),
                 };
-                if let Some(v) = str_arg(args, "title") { input.title = v.to_string(); }
-                if let Some(v) = opt_field(args, "notes") { input.notes = v.unwrap_or_default(); }
-                if let Some(v) = opt_field(args, "due") { input.due = v; }
-                if let Some(v) = opt_field(args, "repeat") { input.rrule = v; }
-                if let Some(v) = priority_arg(args)? { input.priority = v; }
-                if let Some(v) = tags_arg(args) { input.tags = v; }
-                if let Some(v) = Self::list_id(&st, args, true)? { input.list_id = v; }
+                if let Some(v) = str_arg(args, "title") {
+                    input.title = v.to_string();
+                }
+                if let Some(v) = opt_field(args, "notes") {
+                    input.notes = v.unwrap_or_default();
+                }
+                if let Some(v) = opt_field(args, "due") {
+                    input.due = v;
+                }
+                if let Some(v) = opt_field(args, "repeat") {
+                    input.rrule = v;
+                }
+                if let Some(v) = priority_arg(args)? {
+                    input.priority = v;
+                }
+                if let Some(v) = tags_arg(args) {
+                    input.tags = v;
+                }
+                if let Some(v) = Self::list_id(&st, args, true)? {
+                    input.list_id = v;
+                }
                 let t = st.update_task(id, input).map_err(s)?;
                 Ok(task_json(&t, &st.lists().map_err(s)?))
             }
@@ -213,7 +235,8 @@ impl Server {
                 let t = st.complete_task(req(args, "id")?).map_err(s)?;
                 let mut v = task_json(&t, &st.lists().map_err(s)?);
                 if !v["completed"].as_bool().unwrap_or(false) {
-                    v["note"] = json!("This task repeats, so it moved to its next due date instead of being completed.");
+                    v["note"] =
+                        json!("This task repeats, so it moved to its next due date instead of being completed.");
                 }
                 Ok(v)
             }
@@ -232,18 +255,21 @@ impl Server {
             "agenda" => {
                 let (p, st) = self.profile(args)?;
                 let today = chrono::Local::now().date_naive();
-                let from = str_arg(args, "from").map(str::to_string).unwrap_or_else(|| today.format("%Y-%m-%d").to_string());
+                let from =
+                    str_arg(args, "from").map(str::to_string).unwrap_or_else(|| today.format("%Y-%m-%d").to_string());
                 let to = match str_arg(args, "to") {
                     Some(t) => t.to_string(),
                     None => {
-                        let f = chrono::NaiveDate::parse_from_str(&from[..from.len().min(10)], "%Y-%m-%d").map_err(s)?;
+                        let f =
+                            chrono::NaiveDate::parse_from_str(&from[..from.len().min(10)], "%Y-%m-%d").map_err(s)?;
                         (f + chrono::Duration::days(1)).format("%Y-%m-%d").to_string()
                     }
                 };
                 let events = st.events_between(&from, &to).map_err(s)?;
                 let lists = st.lists().map_err(s)?;
                 // Overdue tasks are included when the range starts today.
-                let task_from = if from <= today.format("%Y-%m-%d").to_string() { "1970-01-01".to_string() } else { from.clone() };
+                let task_from =
+                    if from <= today.format("%Y-%m-%d").to_string() { "1970-01-01".to_string() } else { from.clone() };
                 let tasks = st.tasks_due_between(&task_from, &to).map_err(s)?;
                 Ok(json!({
                     "profile": p.name,
@@ -292,13 +318,27 @@ impl Server {
                     all_day: cur.all_day,
                     rrule: cur.rrule,
                 };
-                if let Some(v) = str_arg(args, "title") { input.title = v.to_string(); }
-                if let Some(v) = str_arg(args, "start") { input.start = v.to_string(); }
-                if let Some(v) = opt_field(args, "end") { input.end = v; }
-                if let Some(v) = opt_field(args, "notes") { input.notes = v.unwrap_or_default(); }
-                if let Some(v) = opt_field(args, "location") { input.location = v.unwrap_or_default(); }
-                if let Some(v) = opt_field(args, "repeat") { input.rrule = v; }
-                if let Some(v) = args.get("all_day").and_then(Value::as_bool) { input.all_day = v; }
+                if let Some(v) = str_arg(args, "title") {
+                    input.title = v.to_string();
+                }
+                if let Some(v) = str_arg(args, "start") {
+                    input.start = v.to_string();
+                }
+                if let Some(v) = opt_field(args, "end") {
+                    input.end = v;
+                }
+                if let Some(v) = opt_field(args, "notes") {
+                    input.notes = v.unwrap_or_default();
+                }
+                if let Some(v) = opt_field(args, "location") {
+                    input.location = v.unwrap_or_default();
+                }
+                if let Some(v) = opt_field(args, "repeat") {
+                    input.rrule = v;
+                }
+                if let Some(v) = args.get("all_day").and_then(Value::as_bool) {
+                    input.all_day = v;
+                }
                 Ok(serde_json::to_value(st.update_event(id, input).map_err(s)?).map_err(s)?)
             }
             "delete_event" => {
@@ -313,9 +353,18 @@ impl Server {
     }
 }
 
-fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
+fn tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    props: Value,
+    required: &[&str],
+    read_only: bool,
+    destructive: bool,
+) -> Value {
     let mut props = props;
-    props["profile"] = json!({ "type": "string", "description": "Profile name or id. Defaults to the profile open in the app." });
+    props["profile"] =
+        json!({ "type": "string", "description": "Profile name or id. Defaults to the profile open in the app." });
     json!({
         "name": name,
         "title": title,
@@ -360,26 +409,88 @@ pub fn definitions() -> Vec<Value> {
     let id = json!({ "id": { "type": "string" } });
 
     vec![
-        tool("list_profiles", "List profiles", "List the profiles the user shares with Claude, and which is open in the app.", json!({}), &[], true, false),
-        tool("agenda", "Agenda", "Events and due tasks for a date range (default: today, including overdue tasks).",
-            json!({ "from": { "type": "string", "description": date }, "to": { "type": "string", "description": "Exclusive end date" } }), &[], true, false),
-        tool("list_tasks", "List tasks", "List tasks, optionally filtered by list, tag or due date. Subtasks have parent_id set.",
+        tool(
+            "list_profiles",
+            "List profiles",
+            "List the profiles the user shares with Claude, and which is open in the app.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "agenda",
+            "Agenda",
+            "Events and due tasks for a date range (default: today, including overdue tasks).",
+            json!({ "from": { "type": "string", "description": date }, "to": { "type": "string", "description": "Exclusive end date" } }),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "list_tasks",
+            "List tasks",
+            "List tasks, optionally filtered by list, tag or due date. Subtasks have parent_id set.",
             json!({
                 "list": { "type": "string" },
                 "tag": { "type": "string" },
                 "due_before": { "type": "string", "description": "Only tasks due before this date" },
                 "include_completed": { "type": "boolean" }
-            }), &[], true, false),
+            }),
+            &[],
+            true,
+            false,
+        ),
         tool("list_lists", "List task lists", "List the task lists in a profile.", json!({}), &[], true, false),
-        tool("create_list", "Create list", "Create a task list.", json!({ "name": { "type": "string" } }), &["name"], false, false),
+        tool(
+            "create_list",
+            "Create list",
+            "Create a task list.",
+            json!({ "name": { "type": "string" } }),
+            &["name"],
+            false,
+            false,
+        ),
         tool("create_task", "Create task", "Add a task.", create_task, &["title"], false, false),
-        tool("update_task", "Update task", "Change a task. Only the fields given change; null clears a field.", update_task, &["id"], false, false),
-        tool("complete_task", "Complete task", "Mark a task done. A repeating task moves to its next date instead.", id.clone(), &["id"], false, false),
+        tool(
+            "update_task",
+            "Update task",
+            "Change a task. Only the fields given change; null clears a field.",
+            update_task,
+            &["id"],
+            false,
+            false,
+        ),
+        tool(
+            "complete_task",
+            "Complete task",
+            "Mark a task done. A repeating task moves to its next date instead.",
+            id.clone(),
+            &["id"],
+            false,
+            false,
+        ),
         tool("reopen_task", "Reopen task", "Mark a completed task as not done.", id.clone(), &["id"], false, false),
         tool("delete_task", "Delete task", "Delete a task and its subtasks.", id.clone(), &["id"], false, true),
         tool("create_event", "Create event", "Add a calendar event.", event_fields, &["title", "start"], false, false),
-        tool("update_event", "Update event", "Change an event (the whole series if it repeats). Only the fields given change.", update_event, &["id"], false, false),
-        tool("delete_event", "Delete event", "Delete an event (the whole series if it repeats).", id, &["id"], false, true),
+        tool(
+            "update_event",
+            "Update event",
+            "Change an event (the whole series if it repeats). Only the fields given change.",
+            update_event,
+            &["id"],
+            false,
+            false,
+        ),
+        tool(
+            "delete_event",
+            "Delete event",
+            "Delete an event (the whole series if it repeats).",
+            id,
+            &["id"],
+            false,
+            true,
+        ),
     ]
 }
 
@@ -389,7 +500,8 @@ mod tests {
     use tend_core::SyncMode;
 
     fn call(srv: &Server, name: &str, args: Value) -> Value {
-        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        let msg =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
         srv.handle(&msg).unwrap()["result"].clone()
     }
 
@@ -420,7 +532,11 @@ mod tests {
         ProfileManager::open(dir.path()).unwrap(); // first run: "Personal", shared with Claude
         let srv = Server::new(dir.path().into());
 
-        let t = ok(&srv, "create_task", json!({"title": "Buy milk", "due": "2026-12-20", "priority": "high", "tags": ["errands"], "list": "Groceries"}));
+        let t = ok(
+            &srv,
+            "create_task",
+            json!({"title": "Buy milk", "due": "2026-12-20", "priority": "high", "tags": ["errands"], "list": "Groceries"}),
+        );
         assert_eq!(t["list"], "Groceries");
         let id = t["id"].as_str().unwrap();
         let t = ok(&srv, "update_task", json!({"id": id, "due": null, "notes": "oat"}));
@@ -442,7 +558,10 @@ mod tests {
         let mut mgr = ProfileManager::open(dir.path()).unwrap();
         let private = mgr.create("Private", SyncMode::Local).unwrap();
         assert!(!private.claude_access); // new local profiles are hidden by default
-        mgr.open_store(&private.id).unwrap().create_task(TaskInput { title: "secret".into(), ..Default::default() }).unwrap();
+        mgr.open_store(&private.id)
+            .unwrap()
+            .create_task(TaskInput { title: "secret".into(), ..Default::default() })
+            .unwrap();
         mgr.set_active(&private.id).unwrap();
         let srv = Server::new(dir.path().into());
 

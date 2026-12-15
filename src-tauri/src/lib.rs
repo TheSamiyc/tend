@@ -13,13 +13,12 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use settings::Settings;
+use std::path::Path;
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tend_core::{
-    Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode,
-    Task, TaskInput,
+    Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode, Task, TaskInput,
 };
-use std::path::Path;
 
 type Res<T> = Result<T, tend_core::Error>;
 
@@ -198,7 +197,13 @@ fn import_ics(state: State<AppState>, text: String) -> Res<ImportSummary> {
 // ---- sync ----
 
 #[tauri::command]
-fn sync_enable(app: tauri::AppHandle, state: State<AppState>, id: String, parent: String, password: String) -> Res<Profile> {
+fn sync_enable(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    id: String,
+    parent: String,
+    password: String,
+) -> Res<Profile> {
     let p = state.profiles.lock().unwrap().enable_sync(&id, Path::new(&parent), &password)?;
     sync::sync_all(&app);
     Ok(p)
@@ -283,12 +288,7 @@ fn watch_external_changes(app: tauri::AppHandle) {
 /// Show a sample notification, so you can check they work.
 #[tauri::command]
 fn notification_test(app: tauri::AppHandle) -> Result<(), String> {
-    app.notification()
-        .builder()
-        .title("tend")
-        .body("Notifications are working.")
-        .show()
-        .map_err(|e| e.to_string())
+    app.notification().builder().title("tend").body("Notifications are working.").show().map_err(|e| e.to_string())
 }
 
 #[cfg(desktop)]
@@ -310,7 +310,13 @@ mod desktop {
 
     pub fn apply_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
         let al = app.autolaunch();
-        let res = if on { al.enable() } else if al.is_enabled().unwrap_or(false) { al.disable() } else { Ok(()) };
+        let res = if on {
+            al.enable()
+        } else if al.is_enabled().unwrap_or(false) {
+            al.disable()
+        } else {
+            Ok(())
+        };
         res.map_err(|e| format!("could not change start-up setting: {e}"))
     }
 

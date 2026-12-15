@@ -63,9 +63,7 @@ impl SyncKey {
     fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>> {
         let cipher = XChaCha20Poly1305::new((&self.0).into());
         let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let ct = cipher
-            .encrypt(&nonce, plain)
-            .map_err(|_| Error::Invalid("encryption failed".into()))?;
+        let ct = cipher.encrypt(&nonce, plain).map_err(|_| Error::Invalid("encryption failed".into()))?;
         Ok([MAGIC, nonce.as_slice(), &ct].concat())
     }
 
@@ -116,12 +114,14 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 fn slug(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-        .collect();
+    let s: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let s = s.trim_matches('-').to_string();
-    if s.is_empty() { "profile".into() } else { s }
+    if s.is_empty() {
+        "profile".into()
+    } else {
+        s
+    }
 }
 
 /// Set up a new sync folder inside `parent`. Returns the folder and its key.
@@ -163,8 +163,7 @@ pub fn folder_info(folder: &Path) -> Result<SyncFolderInfo> {
 pub fn unlock_folder(folder: &Path, password: &str) -> Result<(SyncFolderInfo, SyncKey)> {
     let info = folder_info(folder)?;
     let key = SyncKey::derive(password, &unhex(&info.salt)?)?;
-    key.decrypt(&unhex(&info.check)?)
-        .map_err(|_| Error::Invalid("wrong sync password".into()))?;
+    key.decrypt(&unhex(&info.check)?).map_err(|_| Error::Invalid("wrong sync password".into()))?;
     Ok((info, key))
 }
 
@@ -362,8 +361,19 @@ impl Store {
                      completed_at, position, created_at, updated_at, deleted) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
-                        t.id, t.list_id, t.parent_id, t.title, t.notes, t.due, t.priority, t.rrule,
-                        t.completed_at, t.position, t.created_at, t.updated_at, t.deleted
+                        t.id,
+                        t.list_id,
+                        t.parent_id,
+                        t.title,
+                        t.notes,
+                        t.due,
+                        t.priority,
+                        t.rrule,
+                        t.completed_at,
+                        t.position,
+                        t.created_at,
+                        t.updated_at,
+                        t.deleted
                     ],
                 )?;
                 self.conn.execute("DELETE FROM task_tags WHERE task_id = ?1", [&t.id])?;
@@ -391,8 +401,18 @@ impl Store {
                      ics_uid, created_at, updated_at, deleted) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
-                        e.id, e.title, e.notes, e.location, e.start, e.end, e.all_day, e.rrule,
-                        e.ics_uid, e.created_at, e.updated_at, e.deleted
+                        e.id,
+                        e.title,
+                        e.notes,
+                        e.location,
+                        e.start,
+                        e.end,
+                        e.all_day,
+                        e.rrule,
+                        e.ics_uid,
+                        e.created_at,
+                        e.updated_at,
+                        e.deleted
                     ],
                 )?;
                 changed += 1;
@@ -465,7 +485,8 @@ mod tests {
         // A creates things and syncs; B joins and pulls them.
         let shared = task(&a, "Shared task");
         let gone = task(&a, "Will be deleted");
-        a.create_event(EventInput { title: "Party".into(), start: "2026-12-31T20:00".into(), ..Default::default() }).unwrap();
+        a.create_event(EventInput { title: "Party".into(), start: "2026-12-31T20:00".into(), ..Default::default() })
+            .unwrap();
         a.sync_folder(&folder, &key, "A").unwrap();
         let r = b.sync_folder(&folder, &key, "B").unwrap();
         assert_eq!(r, SyncReport { pulled: 3, devices: 1 });
@@ -478,7 +499,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let only_b = task(&b, "Added on B");
         b.delete_task(&gone).unwrap();
-        b.update_task(&shared, TaskInput { title: "Renamed on B".into(), tags: vec!["x".into()], ..Default::default() }).unwrap();
+        b.update_task(
+            &shared,
+            TaskInput { title: "Renamed on B".into(), tags: vec!["x".into()], ..Default::default() },
+        )
+        .unwrap();
 
         a.sync_folder(&folder, &key, "A").unwrap();
         b.sync_folder(&folder, &key, "B").unwrap();

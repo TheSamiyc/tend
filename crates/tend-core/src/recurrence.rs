@@ -38,13 +38,8 @@ fn to_tz(dt: NaiveDateTime) -> chrono::DateTime<Tz> {
 }
 
 fn build(rule: &str, start: NaiveDateTime) -> Result<RRuleSet> {
-    let text = format!(
-        "DTSTART:{}Z\nRRULE:{}",
-        start.format("%Y%m%dT%H%M%S"),
-        normalise(rule)
-    );
-    text.parse::<RRuleSet>()
-        .map_err(|e| Error::Invalid(format!("repeat rule: {e}")))
+    let text = format!("DTSTART:{}Z\nRRULE:{}", start.format("%Y%m%dT%H%M%S"), normalise(rule));
+    text.parse::<RRuleSet>().map_err(|e| Error::Invalid(format!("repeat rule: {e}")))
 }
 
 /// Check that a rule can be used.
@@ -53,21 +48,11 @@ pub fn validate(rule: &str) -> Result<()> {
 }
 
 /// Occurrences of a series that starts at `start`, within `[from, to)`.
-pub fn between(
-    rule: &str,
-    start: NaiveDateTime,
-    from: NaiveDateTime,
-    to: NaiveDateTime,
-) -> Result<Vec<NaiveDateTime>> {
+pub fn between(rule: &str, start: NaiveDateTime, from: NaiveDateTime, to: NaiveDateTime) -> Result<Vec<NaiveDateTime>> {
     let set = build(rule, start)?;
     let from_tz = to_tz(from - chrono::Duration::seconds(1));
     let res = set.after(from_tz).before(to_tz(to)).all(LIMIT);
-    Ok(res
-        .dates
-        .into_iter()
-        .map(|d| d.naive_utc())
-        .filter(|d| *d >= from && *d < to)
-        .collect())
+    Ok(res.dates.into_iter().map(|d| d.naive_utc()).filter(|d| *d >= from && *d < to).collect())
 }
 
 /// The first occurrence strictly after `after`, if the series has one.
@@ -97,10 +82,7 @@ mod tests {
     #[test]
     fn next_and_until() {
         let start = parse("2026-01-31").unwrap();
-        assert_eq!(
-            next_after("FREQ=DAILY;INTERVAL=2", start, start).unwrap(),
-            Some(parse("2026-02-02").unwrap())
-        );
+        assert_eq!(next_after("FREQ=DAILY;INTERVAL=2", start, start).unwrap(), Some(parse("2026-02-02").unwrap()));
         assert_eq!(next_after("RRULE:FREQ=DAILY;UNTIL=20260131", start, start).unwrap(), None);
         assert!(validate("FREQ=NEVER").is_err());
     }

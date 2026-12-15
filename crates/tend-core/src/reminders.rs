@@ -117,13 +117,9 @@ impl Store {
     }
 
     pub fn mark_notified(&self, key: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO notified (key, at) VALUES (?1, ?2)",
-            params![key, now_stamp()],
-        )?;
+        self.conn.execute("INSERT OR IGNORE INTO notified (key, at) VALUES (?1, ?2)", params![key, now_stamp()])?;
         // Keep the table small: forget entries older than 60 days.
-        let cutoff = (chrono::Utc::now() - Duration::days(60))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let cutoff = (chrono::Utc::now() - Duration::days(60)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute("DELETE FROM notified WHERE at < ?1", [cutoff])?;
         Ok(())
     }
@@ -142,8 +138,14 @@ mod tests {
     fn tasks_and_events_fire_once() {
         let s = Store::open_in_memory().unwrap();
         let cfg = ReminderSettings::default();
-        s.create_task(TaskInput { title: "Call bank".into(), due: Some("2026-12-14T14:00".into()), ..Default::default() }).unwrap();
-        s.create_task(TaskInput { title: "Bins".into(), due: Some("2026-12-14".into()), ..Default::default() }).unwrap();
+        s.create_task(TaskInput {
+            title: "Call bank".into(),
+            due: Some("2026-12-14T14:00".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        s.create_task(TaskInput { title: "Bins".into(), due: Some("2026-12-14".into()), ..Default::default() })
+            .unwrap();
         s.create_event(EventInput {
             title: "Dentist".into(),
             location: "Main St".into(),
@@ -151,7 +153,13 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        s.create_event(EventInput { title: "Trip".into(), start: "2026-12-15".into(), all_day: true, ..Default::default() }).unwrap();
+        s.create_event(EventInput {
+            title: "Trip".into(),
+            start: "2026-12-15".into(),
+            all_day: true,
+            ..Default::default()
+        })
+        .unwrap();
 
         let got = s.due_reminders(&cfg, t("2026-12-14T08:00"), t("2026-12-14T14:45")).unwrap();
         let titles: Vec<_> = got.iter().map(|r| r.title.as_str()).collect();
@@ -162,7 +170,11 @@ mod tests {
         assert_eq!(got[0].title, "Dentist");
         assert_eq!(got[0].body, "Starts at 3:00 PM · Main St");
         s.mark_notified(&got[0].key).unwrap();
-        assert!(s.due_reminders(&cfg, t("2026-12-14T14:00"), t("2026-12-14T15:00")).unwrap().iter().all(|r| r.title != "Dentist"));
+        assert!(s
+            .due_reminders(&cfg, t("2026-12-14T14:00"), t("2026-12-14T15:00"))
+            .unwrap()
+            .iter()
+            .all(|r| r.title != "Dentist"));
 
         let got = s.due_reminders(&cfg, t("2026-12-15T08:59"), t("2026-12-15T09:00")).unwrap();
         assert_eq!(got.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), vec!["Trip"]);
