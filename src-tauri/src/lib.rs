@@ -3,6 +3,8 @@
 
 mod addons;
 #[cfg(target_os = "android")]
+mod android_alarms;
+#[cfg(target_os = "android")]
 mod android_sync;
 mod keys;
 mod reminders;
@@ -462,7 +464,7 @@ pub fn run() {
     }
     #[cfg(target_os = "android")]
     {
-        builder = builder.plugin(android_sync::init());
+        builder = builder.plugin(android_sync::init()).plugin(android_alarms::init());
     }
     builder
         .plugin(tauri_plugin_notification::init())

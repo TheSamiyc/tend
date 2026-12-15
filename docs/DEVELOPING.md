@@ -80,8 +80,17 @@ system notification for each, then records it in the profile's `notified`
 table so it fires once per device. Closing the window keeps tend in the tray
 so reminders keep coming; "Quit" in the tray menu stops it.
 
-On Android this loop only runs while the app is open. Scheduling reminders
-with Android's alarm system comes with the Android build.
+On Android tend can be closed at any time, so the loop doesn't run there.
+Instead, whenever something changes (and every 15 minutes while tend is
+open), it hands Android a plan of the next 60 days' reminders, at most
+1,000, in local time (`reminders::plan`, `src-tauri/src/android_alarms.rs`).
+`ReminderAlarms.kt` keeps one exact alarm set for the next reminder; when it
+goes off it shows what is due and sets the next one. After a restart, an
+app update, or a change of clock or time zone the alarm is set again.
+Reminders missed while the phone was off by more than 10 minutes come as one
+notice. The last item of a plan asks you to open tend so reminders keep
+coming. The plan's logic (`ReminderPlan.kt`) has JVM tests:
+`gradle -p tests/android-logic test`.
 
 ## Sync
 

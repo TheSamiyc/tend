@@ -28,7 +28,8 @@ impl Default for ReminderSettings {
 }
 
 impl ReminderSettings {
-    fn day_start(&self) -> NaiveTime {
+    /// When date-only items remind: the start of the day, 09:00 if unset.
+    pub fn day_start(&self) -> NaiveTime {
         NaiveTime::parse_from_str(&self.day_start, "%H:%M").unwrap_or(NaiveTime::from_hms_opt(9, 0, 0).unwrap())
     }
 }
