@@ -4,6 +4,7 @@
 //! profile never share storage. The app and the MCP server both go through
 //! this crate, so they always agree on the data format.
 
+pub mod addons;
 pub mod error;
 pub mod events;
 pub mod ics;

@@ -1,0 +1,9 @@
+{
+  "id": "public-holidays",
+  "name": "Public holidays",
+  "version": "1.0.0",
+  "description": "Adds your country's public holidays to the calendar, from the free Nager.Date service. Shows how an addon connects to another service.",
+  "author": "tend",
+  "main": "main.js",
+  "permissions": ["network", "events:read", "events:write"]
+}

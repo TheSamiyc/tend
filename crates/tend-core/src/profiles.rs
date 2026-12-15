@@ -40,6 +40,9 @@ pub struct Profile {
     /// When this device last synced the profile.
     #[serde(default)]
     pub last_synced: Option<String>,
+    /// Which addons are on in this profile, and what they may do.
+    #[serde(default)]
+    pub addons: crate::addons::AddonGrants,
 }
 
 fn default_color() -> String {
@@ -142,6 +145,7 @@ impl ProfileManager {
             notify: true,
             sync_id: None,
             last_synced: None,
+            addons: Default::default(),
         };
         // Create the database now so a profile always has its file.
         Store::open(self.db_path(&p.id))?;
@@ -167,11 +171,34 @@ impl ProfileManager {
             sync_folder: slot.sync_folder.clone(),
             sync_id: slot.sync_id.clone(),
             last_synced: slot.last_synced.clone(),
+            addons: slot.addons.clone(),
             ..profile
         };
         *slot = profile.clone();
         self.save()?;
         Ok(profile)
+    }
+
+    /// Turn an addon on or off for a profile, with the permissions it may use.
+    pub fn set_addon(&mut self, id: &str, manifest: &crate::addons::Manifest, enabled: bool, permissions: &[String]) -> Result<Profile> {
+        let grant = crate::addons::AddonGrant { enabled, permissions: crate::addons::clamp(manifest, permissions) };
+        let slot = self.slot(id)?;
+        slot.addons.insert(manifest.id.clone(), grant);
+        let p = slot.clone();
+        self.save()?;
+        Ok(p)
+    }
+
+    /// Forget an addon in every profile (after it's removed).
+    pub fn forget_addon(&mut self, addon_id: &str) -> Result<()> {
+        for p in &mut self.registry.profiles {
+            p.addons.remove(addon_id);
+        }
+        self.save()
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.root
     }
 
     pub fn device_id(&self) -> &str {
