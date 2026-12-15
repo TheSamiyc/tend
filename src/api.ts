@@ -138,6 +138,8 @@ export const api = {
   syncDisable: (id: string, removeCopy: boolean) => invoke<Profile>("sync_disable", { id, removeCopy }),
   syncNow: () => invoke<SyncError[]>("sync_now"),
   syncInfo: (id: string) => invoke<SyncInfo>("sync_info", { id }),
+  /** Android only: the system folder picker. */
+  syncPickFolder: () => invoke<{ uri: string; name: string }>("sync_pick_folder"),
 
   settingsGet: () => invoke<Settings>("settings_get"),
   settingsSet: (settings: Settings) => invoke<Settings>("settings_set", { settings }),

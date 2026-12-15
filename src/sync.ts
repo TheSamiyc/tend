@@ -2,7 +2,7 @@
 // another device already syncs.
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, Profile, SyncInfo } from "./api";
-import { attempt, dialog, field, h, toast } from "./dom";
+import { attempt, dialog, field, h, isPhone, toast } from "./dom";
 
 async function pickFolder(title: string): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false, title });
@@ -11,15 +11,27 @@ async function pickFolder(title: string): Promise<string | null> {
 
 function folderField(label: string, title: string): { el: HTMLElement; value: () => string } {
   const input = h("input", { name: "folder", required: true, readonly: true, placeholder: "No folder chosen" });
+  // On Android the folder is a system reference (content://…), shown by its name.
+  let chosen = "";
   const el = field(label, h("div", { class: "row" },
     input,
     h("button", { type: "button", class: "ghost", onclick: async () => {
-      const f = await pickFolder(title);
-      if (f) input.value = f;
+      if (isPhone) {
+        const f = await attempt(() => api.syncPickFolder());
+        if (f) { chosen = f.uri; input.value = f.name || f.uri; }
+      } else {
+        const f = await pickFolder(title);
+        if (f) { chosen = f; input.value = f; }
+      }
     } }, "Choose…"),
   ));
-  return { el, value: () => input.value };
+  return { el, value: () => chosen };
 }
+
+const PHONE_FOLDER_HINT =
+  "On Android, pick a folder on this phone that another app keeps in step with your other devices, " +
+  "such as Syncthing or FolderSync. The Google Drive app doesn't offer its folders to other apps.";
+const phoneHint = (): Node[] => (isPhone ? [h("p", { class: "hint" }, PHONE_FOLDER_HINT)] : []);
 
 function passwordCheck(form: FormData): string | null {
   const pw = String(form.get("password") ?? "");
@@ -40,6 +52,7 @@ export async function enableSync(p: Profile): Promise<boolean> {
     h("p", { class: "hint" },
       "Pick a folder that is already shared between your devices, such as Google Drive, OneDrive or Syncthing. " +
       "tend puts this profile there, encrypted with a password, so the folder's owner can't read it."),
+    ...phoneHint(),
     folder.el,
     field("Sync password", h("input", { name: "password", type: "password", required: true, minlength: 8, autocomplete: "new-password" })),
     field("Repeat password", h("input", { name: "password2", type: "password", required: true, autocomplete: "new-password" })),
@@ -69,6 +82,7 @@ export async function joinSync(): Promise<boolean> {
   const folder = folderField("Sync folder", "Choose the profile's sync folder (it contains sync.json)");
   const data = await dialog("Add a synced profile", [
     h("p", { class: "hint" }, "Choose the profile's folder (named tend-…) inside your synced folder, and type its sync password."),
+    ...phoneHint(),
     folder.el,
     field("Sync password", h("input", { name: "password", type: "password", required: true, autocomplete: "current-password" })),
   ], "Add profile");

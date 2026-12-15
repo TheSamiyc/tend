@@ -147,9 +147,7 @@ function syncSection(p: Profile): HTMLElement {
           ))
       : h("div", {},
           h("p", {}, h("strong", {}, "Local only"), " · never leaves this device."),
-          isPhone
-            ? h("p", { class: "hint" }, "Sync on phones is coming in a later update.")
-            : h("button", { type: "button", class: "ghost", onclick: closeAnd(() => enableSync(p)) }, "Turn on sync…")),
+          h("button", { type: "button", class: "ghost", onclick: closeAnd(() => enableSync(p)) }, "Turn on sync…")),
   );
 }
 
@@ -238,7 +236,7 @@ function sidebar(): HTMLElement {
       h("option", { value: p.id, selected: p.id === state.profiles!.active },
         `${p.name}${p.sync === "local" ? "  · local" : "  · synced"}`)),
     h("option", { value: "__new" }, "+ New profile…"),
-    isPhone ? null : h("option", { value: "__join" }, "+ Add a synced profile…"),
+    h("option", { value: "__join" }, "+ Add a synced profile…"),
   );
 
   return h("aside", { class: `sidebar${state.navOpen ? " open" : ""}` },

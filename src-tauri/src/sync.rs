@@ -52,7 +52,7 @@ pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
     };
     let mut active_changed = false;
     for (name, job) in jobs {
-        match job.run() {
+        match run_job(app, &job) {
             Ok(report) => {
                 if report.pulled > 0 && job.profile_id == active {
                     active_changed = true;
@@ -70,7 +70,7 @@ pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
                     errors.push(SyncError { profile: name, message: e.to_string() });
                 }
             }
-            Err(e) => errors.push(SyncError { profile: name, message: e.to_string() }),
+            Err(e) => errors.push(SyncError { profile: name, message: e }),
         }
     }
     if active_changed {
@@ -78,6 +78,16 @@ pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
     }
     let _ = app.emit("sync-status", errors.clone());
     errors
+}
+
+/// Run one profile's sync; on Android, through the picked folder.
+fn run_job(app: &AppHandle, job: &tend_core::SyncJob) -> Result<tend_core::SyncReport, String> {
+    #[cfg(target_os = "android")]
+    if let Some(remote) = &job.remote {
+        return crate::android_sync::run(app, job, remote);
+    }
+    let _ = app;
+    job.run().map_err(|e| e.to_string())
 }
 
 /// What other devices call this one in their device list.
@@ -104,4 +114,35 @@ pub fn start(app: AppHandle, changes: Receiver<()>) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
     });
+}
+
+/// The folder to delete when a profile stops syncing: `<root>/<id>` for a
+/// profile set up here (its sync folder is inside it), the sync folder itself
+/// for a joined one. Never `root` or anything outside it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn working_copy_dir(root: &std::path::Path, folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    let rel = folder.strip_prefix(root).ok()?;
+    let first = rel.components().next()?;
+    Some(root.join(first))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_a_profiles_own_working_copy_is_removed() {
+        let root = Path::new("/data/sync-mirror");
+        assert_eq!(
+            working_copy_dir(root, Path::new("/data/sync-mirror/p1/tend-home-1234")),
+            Some(PathBuf::from("/data/sync-mirror/p1"))
+        );
+        assert_eq!(
+            working_copy_dir(root, Path::new("/data/sync-mirror/joined-99")),
+            Some(PathBuf::from("/data/sync-mirror/joined-99"))
+        );
+        assert_eq!(working_copy_dir(root, Path::new("/data/sync-mirror")), None);
+        assert_eq!(working_copy_dir(root, Path::new("/elsewhere/tend-home")), None);
+    }
 }

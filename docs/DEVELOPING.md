@@ -129,6 +129,14 @@ devices (Google Drive, OneDrive, Syncthing...). See `crates/tend-core/src/sync.r
   reads back the same. If the store can't be used, the file stays and keeps
   working; if a key can't be read, sync asks for the password again. Linux
   and macOS development builds keep key files.
+- On Android, apps get no file paths for shared folders. The person picks
+  the folder with the system folder picker and tend keeps permission to it
+  (`SafPlugin.kt` in the Android project, `src-tauri/src/android_sync.rs`).
+  Sync then works on a copy in `<data>/sync-mirror/`: other devices' files
+  are copied in before each sync (unchanged ones skipped), and this device's
+  file is copied back when it changed. Google Drive's app doesn't offer its
+  folders to other apps, so on Android the folder has to be one another app
+  keeps in step (Syncthing, FolderSync and the like).
 - Performance: with 5,000 tasks, a sync where nothing changed takes about
   0.1 s, and a full first merge about 0.6 s (release build).
 

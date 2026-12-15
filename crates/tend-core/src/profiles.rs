@@ -43,6 +43,20 @@ pub struct Profile {
     /// Which addons are on in this profile, and what they may do.
     #[serde(default)]
     pub addons: crate::addons::AddonGrants,
+    /// On Android, where the sync folder really is. Android gives apps no
+    /// file paths for shared folders, so `sync_folder` is then this device's
+    /// working copy, which the app copies to and from this folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_remote: Option<SyncRemote>,
+}
+
+/// A sync folder reached through Android's folder picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRemote {
+    /// The folder the person picked (a `content://` tree URI).
+    pub tree: String,
+    /// The sync folder's name inside it; empty if they picked the sync folder itself.
+    pub sub: String,
 }
 
 fn default_color() -> String {
@@ -81,9 +95,22 @@ pub struct SyncJob {
     device_id: String,
     /// Shown to other devices in their device list.
     pub device_name: String,
+    /// Set on Android: copy the folder in before running and this device's
+    /// file out after (see [`Profile::sync_remote`]).
+    pub remote: Option<SyncRemote>,
 }
 
 impl SyncJob {
+    /// The folder the sync reads and writes (the working copy on Android).
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// This device's file in the folder, relative to it.
+    pub fn own_file(&self) -> String {
+        format!("devices/{}.tend", self.device_id)
+    }
+
     pub fn run(&self) -> Result<SyncReport> {
         Store::open(&self.db_path)?.sync_folder_named(&self.folder, &self.key, &self.device_id, &self.device_name)
     }
@@ -199,6 +226,7 @@ impl ProfileManager {
             sync_id: None,
             last_synced: None,
             addons: Default::default(),
+            sync_remote: None,
         };
         // Create the database now so a profile always has its file.
         Store::open(self.db_path(&p.id))?;
@@ -225,6 +253,7 @@ impl ProfileManager {
             sync_id: slot.sync_id.clone(),
             last_synced: slot.last_synced.clone(),
             addons: slot.addons.clone(),
+            sync_remote: slot.sync_remote.clone(),
             ..profile
         };
         *slot = profile.clone();
@@ -404,6 +433,16 @@ impl ProfileManager {
         slot.sync_folder = None;
         slot.sync_id = None;
         slot.last_synced = None;
+        slot.sync_remote = None;
+        let p = slot.clone();
+        self.save()?;
+        Ok(p)
+    }
+
+    /// Record where an Android profile's sync folder really is.
+    pub fn set_sync_remote(&mut self, id: &str, remote: Option<SyncRemote>) -> Result<Profile> {
+        let slot = self.slot(id)?;
+        slot.sync_remote = remote;
         let p = slot.clone();
         self.save()?;
         Ok(p)
@@ -433,6 +472,7 @@ impl ProfileManager {
             key,
             device_id: self.device_id().to_string(),
             device_name: String::new(),
+            remote: p.sync_remote.clone(),
         }))
     }
 
@@ -538,11 +578,16 @@ mod tests {
         assert!(b.get(&pb.id).unwrap().last_synced.is_some());
 
         // Editing settings can't silently change sync fields.
-        let renamed = b.update(Profile { name: "Home".into(), sync: SyncMode::Local, ..pb.clone() }).unwrap();
+        let remote = SyncRemote { tree: "content://tree/x".into(), sub: "tend-home".into() };
+        b.set_sync_remote(&pb.id, Some(remote.clone())).unwrap();
+        assert_eq!(b.sync_job(&pb.id).unwrap().unwrap().remote, Some(remote.clone()));
+        let renamed =
+            b.update(Profile { name: "Home".into(), sync: SyncMode::Local, sync_remote: None, ..pb.clone() }).unwrap();
         assert_eq!(renamed.sync, SyncMode::Synced);
+        assert_eq!(renamed.sync_remote, Some(remote));
 
         let off = b.disable_sync(&pb.id, true).unwrap();
-        assert_eq!(off.sync, SyncMode::Local);
+        assert_eq!((off.sync, off.sync_remote), (SyncMode::Local, None));
         assert!(b.sync_key(&pb.id).unwrap().is_none());
         assert!(b.sync_profile(&pb.id).unwrap().is_none());
         assert_eq!(std::fs::read_dir(folder.join("devices")).unwrap().count(), 1);
