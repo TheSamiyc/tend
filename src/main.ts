@@ -104,7 +104,7 @@ async function settingsDialog() {
       field("Remind about all-day items at", h("input", { name: "day_start", type: "time", value: s.reminders.day_start })),
     ),
     h("button", { type: "button", class: "ghost", onclick: () => attempt(() => api.notificationTest()) }, "Send a test notification"),
-    isPhone ? h("p", { class: "hint" }, "Reminders for the coming week are scheduled with your phone, so they arrive even when tend is closed. For on-time alerts, allow \"Alarms & reminders\" for tend in Android settings.") : null,
+    isPhone ? h("p", { class: "hint" }, "Reminders for the coming week are scheduled with your phone, so they arrive on time even when tend is closed.") : null,
     isPhone ? null : h("h3", {}, "App"),
     isPhone ? null : check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
     isPhone ? null : check("autostart", s.autostart, "Start tend when you sign in"),
