@@ -173,8 +173,9 @@ impl Addons {
         read_manifest(&self.dir.join(id)).map_err(|_| Error::NotFound(format!("addon {id}")))
     }
 
-    /// Copy an addon folder in. Installing the same id again updates it.
-    pub fn install(&self, folder: &Path) -> Result<Manifest> {
+    /// Check an addon folder without installing it, e.g. to show what it is
+    /// (and what it would replace) before asking.
+    pub fn inspect(&self, folder: &Path) -> Result<Manifest> {
         let m = read_manifest(folder)?;
         if dir_size(folder)? > MAX_ADDON_BYTES {
             return Err(Error::Invalid("addon folder is larger than 5 MB".into()));
@@ -184,6 +185,12 @@ impl Addons {
                 return Err(Error::Invalid(format!("addon file not found: {f}")));
             }
         }
+        Ok(m)
+    }
+
+    /// Copy an addon folder in. Installing the same id again updates it.
+    pub fn install(&self, folder: &Path) -> Result<Manifest> {
+        let m = self.inspect(folder)?;
         let dest = self.dir.join(&m.id);
         let tmp = self.dir.join(format!(".{}.installing", m.id));
         if tmp.exists() {
@@ -211,6 +218,84 @@ impl Addons {
         }
         Ok(fs::read_to_string(self.dir.join(id).join(rel))?)
     }
+}
+
+/// Whether an address is on the public internet. Addons with the "network"
+/// permission may only reach those, never this computer or the home or
+/// office network (routers, printers, local services).
+pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1])) // shared address space (CGNAT)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
+                || (o[0] == 198 && (18..20).contains(&o[1])) // benchmarking
+                || o[0] >= 240) // reserved
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            !(v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00 // unique local
+                || (seg[0] & 0xffc0) == 0xfe80 // link-local
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8)) // documentation
+        }
+    }
+}
+
+/// Check an address an addon wants to fetch: http(s) only, and every address
+/// the host name resolves to must be public.
+pub fn check_fetch_url(url: &str) -> Result<()> {
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| Error::Invalid("not a web address".into()))?;
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "https" => 443,
+        "http" => 80,
+        _ => return Err(Error::Invalid("only http and https addresses are allowed".into())),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err(Error::Invalid("addresses with a user name or password are not allowed".into()));
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6.split_once(']').ok_or_else(|| Error::Invalid("bad address".into()))?;
+        (h.to_string(), after.strip_prefix(':').map(str::to_string))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p.to_string())),
+            None => (authority.to_string(), None),
+        }
+    };
+    if host.is_empty() {
+        return Err(Error::Invalid("the address has no host".into()));
+    }
+    let port: u16 = match port {
+        Some(p) => p.parse().map_err(|_| Error::Invalid("bad port in address".into()))?,
+        None => default_port,
+    };
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<_> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| Error::Invalid(format!("can't find {host}: {e}")))?
+        .collect();
+    if addrs.is_empty() || addrs.iter().any(|a| !is_public_ip(a.ip())) {
+        return Err(Error::Invalid(format!(
+            "{host} is on this computer or a private network, which addons may not reach"
+        )));
+    }
+    Ok(())
 }
 
 /// Keep only permissions the addon asks for.
@@ -276,6 +361,43 @@ mod tests {
             assert!(addons.install(&d).is_err(), "should refuse {m}");
         }
         assert!(addons.install(&src.path().join("nope")).is_err());
+    }
+
+    #[test]
+    fn only_public_addresses_are_reachable() {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "172.16.5.4",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+            "255.255.255.255",
+        ] {
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip} should be blocked");
+        }
+        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "172.32.0.1"] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip} should be allowed");
+        }
+        for url in [
+            "http://127.0.0.1/",
+            "https://localhost:8080/x",
+            "http://[::1]/",
+            "http://192.168.0.1",
+            "ftp://example.com",
+            "file:///etc/passwd",
+            "https://user@1.1.1.1/",
+            "javascript:alert(1)",
+        ] {
+            assert!(check_fetch_url(url).is_err(), "{url} should be refused");
+        }
+        assert!(check_fetch_url("https://1.1.1.1/dns-query").is_ok());
+        assert!(check_fetch_url("https://[2606:4700:4700::1111]:443/").is_ok());
     }
 
     #[test]
