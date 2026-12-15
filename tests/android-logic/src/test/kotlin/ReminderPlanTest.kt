@@ -67,4 +67,22 @@ class ReminderPlanTest {
     val now = t("2026-12-15T15:37")
     assertEquals(t("2026-12-16T09:00", madrid), ReminderPlan.step(items, now, now, madrid).next)
   }
+
+  @Test fun snoozedRemindersComeBackOnce() {
+    val now = t("2026-12-16T09:00") + 12_000 // 09:00:12
+    val first = ReminderPlan.snooze(item(1, "2026-12-16T09:00"), now, ReminderPlan.SNOOZE_MINUTES, bogota)
+    assertEquals("2026-12-16T09:11", first.at, "rounded up, never early")
+    assertEquals(1, first.id)
+    var snoozes = ReminderPlan.keepSnoozes(emptyList(), first, now, bogota)
+    // Snoozing it again moves it instead of adding a second one.
+    val moved = first.copy(at = "2026-12-16T09:30")
+    snoozes = ReminderPlan.keepSnoozes(snoozes, moved, now, bogota)
+    assertEquals(listOf("2026-12-16T09:30"), snoozes.map { it.at })
+    // It is due with the plan's own reminders, then dropped.
+    val plan = listOf(item(2, "2026-12-16T09:30"))
+    val s = ReminderPlan.step(plan + snoozes, now, t("2026-12-16T09:30"), bogota)
+    assertEquals(listOf(2, 1), s.show.map { it.id })
+    assertEquals(emptyList(), ReminderPlan.keepSnoozes(snoozes, null, s.shownUpTo, bogota))
+    assertEquals(emptyList(), ReminderPlan.keepSnoozes(listOf(item(3, "bad")), null, 0, bogota))
+  }
 }

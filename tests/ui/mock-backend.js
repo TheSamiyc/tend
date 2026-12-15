@@ -19,6 +19,11 @@
     }],
     filters: [],
     templates: [],
+    // Shown in the Reminders list until snoozed or put away.
+    reminders: window.__noReminders ? [] : [
+      { key: `task:t1:${ymd}`, title: "Water plants", body: "Due today", at: `${ymd}T09:00`, kind: "task", item_id: "t1", item_when: ymd },
+      { key: `event:e1:${ymd}T09:00`, title: "Standup", body: "Starts at 9:00 AM", at: `${ymd}T08:50`, kind: "event", item_id: "e1", item_when: `${ymd}T09:00` },
+    ],
   };
   const handlers = {
     profiles: () => db.profiles,
@@ -81,6 +86,12 @@
     "plugin:dialog|save": () => "C:/Users/me/Documents/tend-calendar.ics",
     export_ics: () => true,
     app_version: () => "0.0.0-test",
+    reminder_defaults: () => ({ enabled: true, event_lead_minutes: 10, day_start: "09:00" }),
+    reminders_recent: () => db.reminders,
+    reminder_snooze: ({ reminder }) => { db.reminders = db.reminders.filter((r) => r.key !== reminder.key); return `${ymd}T23:59`; },
+    reminder_dismiss: ({ key }) => { db.reminders = db.reminders.filter((r) => r.key !== key); return null; },
+    task_complete: ({ id }) => ({ ...db.tasks.find((t) => t.id === id), completed_at: "x" }),
+    profile_update: ({ profile }) => profile,
     settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
     update_check: () => null,
     sync_now: () => [],
@@ -112,6 +123,7 @@
       const event = {
         id: "e1", title: "Standup", notes: "", location: "", start: `${first}T09:00`, end: `${first}T09:30`,
         all_day: false, rrule: "FREQ=WEEKLY", ics_uid: null, series_id: null, recurrence_id: null, tz: null,
+        reminders: window.__standupReminders ?? null,
       };
       return [{ event, start: `${ymd}T09:00`, end: `${ymd}T09:30`, recurrence_id: `${ymd}T09:00` }];
     },

@@ -16,16 +16,23 @@ use tauri_plugin_notification::NotificationExt;
 use crate::AppState;
 
 const INTERVAL: Duration = Duration::from_secs(20);
-/// On start, catch up on reminders from the last few minutes only, so a
-/// late start doesn't flood you.
+/// Reminders up to this late still show one by one; older ones (tend was
+/// closed, or the computer slept) are summed up in one notice.
 const CATCH_UP_MINUTES: i64 = 10;
+/// How far back that summary looks after tend was closed.
+const MISSED_DAYS: i64 = 7;
+/// Where the desktop loop notes how far it has checked, so the next start
+/// knows what was missed while tend was closed.
+const CHECKED_FILE: &str = "reminders-checked.txt";
 
 #[cfg_attr(mobile, allow(dead_code))]
 fn check(app: &AppHandle, since: NaiveDateTime, now: NaiveDateTime) {
     let state = app.state::<AppState>();
-    let settings = state.settings.lock().unwrap().reminders.clone();
+    let app_settings = state.settings.lock().unwrap().reminders.clone();
     let profiles: Vec<_> = state.profiles.lock().unwrap().list().to_vec();
+    let mut any = false;
     for p in profiles.into_iter().filter(|p| p.notify) {
+        let settings = p.reminder_settings(&app_settings);
         let store = match state.profiles.lock().unwrap().open_store(&p.id) {
             Ok(s) => s,
             Err(e) => {
@@ -46,10 +53,16 @@ fn check(app: &AppHandle, since: NaiveDateTime, now: NaiveDateTime) {
             match shown {
                 Ok(()) => {
                     let _ = store.mark_notified(&r.key);
+                    any = true;
                 }
                 Err(e) => eprintln!("reminders: could not show notification: {e}"),
             }
         }
+    }
+    if any {
+        // The window's list of recent reminders.
+        use tauri::Emitter;
+        let _ = app.emit("reminders-changed", ());
     }
 }
 
@@ -58,10 +71,11 @@ fn check(app: &AppHandle, since: NaiveDateTime, now: NaiveDateTime) {
 #[cfg(desktop)]
 fn summarize_missed(app: &AppHandle, since: NaiveDateTime, until: NaiveDateTime) {
     let state = app.state::<AppState>();
-    let settings = state.settings.lock().unwrap().reminders.clone();
+    let app_settings = state.settings.lock().unwrap().reminders.clone();
     let profiles: Vec<_> = state.profiles.lock().unwrap().list().to_vec();
     let mut titles = Vec::new();
     for p in profiles.into_iter().filter(|p| p.notify) {
+        let settings = p.reminder_settings(&app_settings);
         let Ok(store) = state.profiles.lock().unwrap().open_store(&p.id) else { continue };
         let Ok(due) = store.due_reminders(&settings, since, until) else { continue };
         for r in due {
@@ -81,8 +95,39 @@ fn summarize_missed(app: &AppHandle, since: NaiveDateTime, until: NaiveDateTime)
     } else {
         format!("{} reminders while you were away", titles.len())
     };
+    let body = format!("{body}. They're under Reminders in tend.");
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         eprintln!("reminders: could not show notification: {e}");
+    }
+    use tauri::Emitter;
+    let _ = app.emit("reminders-changed", ());
+}
+
+/// Where to start checking when tend starts: where the last run stopped,
+/// at most `MISSED_DAYS` back, or a few minutes back on a first run (or if
+/// the clock was turned back).
+#[cfg_attr(mobile, allow(dead_code))]
+fn first_since(last: Option<NaiveDateTime>, now: NaiveDateTime) -> NaiveDateTime {
+    let recent = now - chrono::Duration::minutes(CATCH_UP_MINUTES);
+    match last {
+        Some(l) if l <= now => l.max(now - chrono::Duration::days(MISSED_DAYS)),
+        _ => recent,
+    }
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
+fn read_checked(dir: &std::path::Path) -> Option<NaiveDateTime> {
+    let text = std::fs::read_to_string(dir.join(CHECKED_FILE)).ok()?;
+    NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%dT%H:%M:%S").ok()
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
+fn write_checked(dir: &std::path::Path, at: NaiveDateTime) {
+    let tmp = dir.join(format!("{CHECKED_FILE}.tmp"));
+    let ok = std::fs::write(&tmp, at.format("%Y-%m-%dT%H:%M:%S").to_string())
+        .and_then(|_| std::fs::rename(&tmp, dir.join(CHECKED_FILE)));
+    if let Err(e) = ok {
+        eprintln!("reminders: could not note the last check: {e}");
     }
 }
 
@@ -106,19 +151,56 @@ pub fn start(app: AppHandle, changes: Receiver<()>) {
 fn start_desktop(app: AppHandle) {
     std::thread::spawn(move || {
         let catch_up = chrono::Duration::minutes(CATCH_UP_MINUTES);
-        let mut since = chrono::Local::now().naive_local() - catch_up;
+        let dir = app.state::<AppState>().data_dir.clone();
+        let mut since = first_since(read_checked(&dir), chrono::Local::now().naive_local());
+        let mut noted: Option<NaiveDateTime> = None;
         loop {
             let now = chrono::Local::now().naive_local();
-            // After sleep, sum up what was missed in one notice instead of a flood.
+            // After sleep or a time closed, sum up what was missed in one
+            // notice instead of a flood.
             let (missed, from) = tend_core::split_gap(since, now, catch_up);
             if let Some((a, b)) = missed {
                 summarize_missed(&app, a, b);
             }
             check(&app, from, now);
             since = now;
+            // Note progress about once a minute, not on every check.
+            if noted.is_none_or(|n| now - n >= chrono::Duration::minutes(1)) {
+                write_checked(&dir, now);
+                noted = Some(now);
+            }
             std::thread::sleep(INTERVAL);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").unwrap()
+    }
+
+    #[test]
+    fn a_start_picks_up_where_the_last_run_stopped() {
+        let now = t("2026-12-15T09:00");
+        assert_eq!(first_since(None, now), t("2026-12-15T08:50"), "first run: the last few minutes");
+        assert_eq!(first_since(Some(t("2026-12-14T22:00")), now), t("2026-12-14T22:00"), "closed overnight");
+        assert_eq!(first_since(Some(t("2026-11-01T00:00")), now), t("2026-12-08T09:00"), "at most a week back");
+        assert_eq!(first_since(Some(t("2026-12-16T00:00")), now), t("2026-12-15T08:50"), "clock turned back");
+    }
+
+    #[test]
+    fn the_last_check_is_kept_between_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_checked(dir.path()), None);
+        let at = NaiveDateTime::parse_from_str("2026-12-15T09:00:42", "%Y-%m-%dT%H:%M:%S").unwrap();
+        write_checked(dir.path(), at);
+        assert_eq!(read_checked(dir.path()), Some(at));
+        std::fs::write(dir.path().join(CHECKED_FILE), "garbage").unwrap();
+        assert_eq!(read_checked(dir.path()), None);
+    }
 }
 
 /// What a phone hands to Android's alarm scheduler (`ReminderAlarms.kt`):
@@ -207,7 +289,15 @@ pub(crate) mod plan {
         use chrono::NaiveDate;
 
         fn r(key: &str, at: &str) -> Reminder {
-            Reminder { key: key.into(), title: key.into(), body: "b".into(), at: at.into() }
+            Reminder {
+                key: key.into(),
+                title: key.into(),
+                body: "b".into(),
+                at: at.into(),
+                kind: "task".into(),
+                item_id: "1".into(),
+                item_when: at.into(),
+            }
         }
 
         fn now() -> NaiveDateTime {
@@ -297,7 +387,7 @@ mod mobile {
         let mut found = Vec::new();
         for p in &on {
             let Ok(store) = state.profiles.lock().unwrap().open_store(&p.id) else { continue };
-            match store.reminders_between(&settings, now, until) {
+            match store.reminders_between(&p.reminder_settings(&settings), now, until) {
                 Ok(list) => found.extend(list.into_iter().map(|r| (p.name.clone(), r))),
                 Err(e) => eprintln!("reminders: {e}"),
             }

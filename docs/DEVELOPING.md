@@ -126,6 +126,32 @@ notice. The last item of a plan asks you to open tend so reminders keep
 coming. The plan's logic (`ReminderPlan.kt`) has JVM tests:
 `gradle -p tests/android-logic test`.
 
+What reminds when:
+
+- A task or event has its own reminders in its `reminders` column: a JSON
+  list of minutes before it (before the profile's start of the day, for
+  date-only tasks and all-day events), at most five, up to four weeks ahead.
+  NULL means the profile's default (tasks at their due time, timed events
+  `event_lead_minutes` before); `[]` means none. They sync like any field
+  and come in and out of `.ics` files as `VALARM`s (relative to the start).
+- Each reminder's key is `task:<id>:<due>` or `event:<id>:<start>`, plus
+  `@<minutes>` when it isn't the default time, so a repeating item reminds
+  each time and an older version's reminders don't fire again.
+- Snoozing (`snooze_reminder`) keeps the reminder in the profile's `snoozed`
+  table, which doesn't sync: a snooze is about the notification someone saw on
+  this device. It comes back with the key `<key>~<time>`.
+- The window's Reminders list is `recent_reminders`: the last day's, minus the
+  snoozed and the ones put away (`notified.dismissed`).
+- A profile can have its own lead time and start of the day
+  (`Profile.reminders`); otherwise the app's settings apply. The app's switch
+  and the profile's "Show reminders" both have to be on.
+- Desktop notes how far it has checked in `reminders-checked.txt` in the app's
+  data folder about once a minute. The next start sums up what was missed
+  while tend was closed (up to 7 days back) in one notification.
+- On Android, a reminder's notification has a "Snooze 10 min" button, handled
+  without starting tend: `ReminderAlarms.kt` keeps those in
+  `reminder-snoozes.json` beside the plan.
+
 ## Sync
 
 Sync is per profile and goes through a folder you already sync between

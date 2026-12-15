@@ -33,7 +33,7 @@ pub(crate) struct AppState {
     /// The active profile's database.
     pub(crate) store: Mutex<Store>,
     pub(crate) settings: Mutex<Settings>,
-    data_dir: PathBuf,
+    pub(crate) data_dir: PathBuf,
     /// Tells background sync (and phone reminder scheduling) that something changed.
     changes: Mutex<Vec<Sender<()>>>,
 }
@@ -474,10 +474,51 @@ fn settings_set(app: tauri::AppHandle, state: State<AppState>, settings: Setting
     desktop::apply_autostart(&app, settings.autostart)?;
     #[cfg(not(desktop))]
     let _ = &app;
+    let mut settings = settings;
+    settings.reminders = settings.reminders.clean().map_err(|e| e.to_string())?;
     settings::save(&state.data_dir, &settings).map_err(|e| e.to_string())?;
     *state.settings.lock().unwrap() = settings.clone();
     state.changed();
     Ok(settings)
+}
+
+// ---- reminders ----
+
+/// The open profile's reminder settings.
+fn active_reminder_settings(state: &State<AppState>) -> Res<tend_core::ReminderSettings> {
+    let app = state.settings.lock().unwrap().reminders.clone();
+    Ok(state.profiles.lock().unwrap().active()?.reminder_settings(&app))
+}
+
+/// The reminder times that apply to the open profile.
+#[tauri::command]
+fn reminder_defaults(state: State<AppState>) -> Res<tend_core::ReminderSettings> {
+    active_reminder_settings(&state)
+}
+
+/// The open profile's reminders of the last day, newest first, to act on.
+#[tauri::command]
+fn reminders_recent(state: State<AppState>) -> Res<Vec<tend_core::Reminder>> {
+    let settings = active_reminder_settings(&state)?;
+    let now = chrono::Local::now().naive_local();
+    state.store.lock().unwrap().recent_reminders(&settings, now, 24)
+}
+
+/// Put a reminder off: `choice` is 10m, 1h, 3h or tomorrow. Returns when it
+/// comes back.
+#[tauri::command]
+fn reminder_snooze(state: State<AppState>, reminder: tend_core::Reminder, choice: String) -> Res<String> {
+    let settings = active_reminder_settings(&state)?;
+    let until = tend_core::snooze_time(&choice, chrono::Local::now().naive_local(), &settings)
+        .ok_or_else(|| tend_core::Error::Invalid(format!("unknown snooze: {choice}")))?;
+    let until = tend_core::time_format(until, false);
+    write(&state, |s| s.snooze_reminder(&reminder, &until))?;
+    Ok(until)
+}
+
+#[tauri::command]
+fn reminder_dismiss(state: State<AppState>, key: String) -> Res<()> {
+    state.store.lock().unwrap().dismiss_reminder(&key)
 }
 
 /// This build's version, e.g. "0.1.0".
@@ -703,6 +744,10 @@ pub fn run() {
             settings_get,
             settings_set,
             notification_test,
+            reminder_defaults,
+            reminders_recent,
+            reminder_snooze,
+            reminder_dismiss,
             mcp_config,
             app_version,
             updates::update_check,

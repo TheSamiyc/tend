@@ -7,6 +7,7 @@ import { lists, refresh, savedFilters } from "./main";
 import { filterDialog, sortSelect } from "./filters";
 import { icon } from "./icons";
 import { editEvent } from "./calendar";
+import { reminderField } from "./reminders";
 
 /** Open an event found by search: the whole event, or series. */
 function openEvent(e: CalEvent) {
@@ -120,6 +121,9 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
     name: "estimate", value: t.estimate_minutes ? formatDuration(t.estimate_minutes) : "", placeholder: "e.g. 45m or 1h 30m",
   });
   const notes = h("textarea", { name: "notes", rows: 4 }, t.notes);
+  // Date-only until a time is set: the reminder labels follow.
+  const remind = reminderField(t.reminders, "task", () => !time.value);
+  time.addEventListener("input", () => remind.refresh());
   let removed = false;
   let asTemplate = false;
   const del = task
@@ -132,6 +136,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   const data = await dialog(task ? "Edit task" : t.parent_id ? "New subtask" : "New task", [
     field("Title", title),
     h("div", { class: "row" }, field("Due date", date), field("Time (optional)", time)),
+    remind.el,
     h("div", { class: "row" }, field("Starts", start), field("Deadline", deadline), field("Estimate", estimate)),
     h("div", { class: "row" }, field("Repeat", repeatSelect("rrule", t.rrule)), field("Priority", priority)),
     h("div", { class: "row" }, field("List", list), field("Tags", tags)),
@@ -170,6 +175,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
     start: String(data.get("start") ?? "") || null,
     deadline: String(data.get("deadline") ?? "") || null,
     estimate_minutes: minutes,
+    reminders: remind.value(),
   };
   const ok = await attempt(() => (task ? api.taskUpdate(task.id, input) : api.taskCreate(input)));
   if (ok) await refresh();
@@ -360,6 +366,7 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
       ...q,
       list_id: filter.kind === "list" ? filter.id : null,
       tags: filter.kind === "tag" ? [...q.tags, filter.tag] : q.tags,
+      reminders: null,
     }));
     if (ok) {
       refocusQuickAdd = true;

@@ -31,6 +31,26 @@ fn opt_field(args: &Value, key: &str) -> Option<Option<String>> {
     }
 }
 
+/// `reminders`: a list of minutes before the item, `null` for the profile's
+/// default. `None` when left out.
+fn reminders_arg(args: &Value) -> R<Option<Option<Vec<u32>>>> {
+    match args.get("reminders") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .filter(|m| *m <= u32::MAX as u64)
+                    .map(|m| m as u32)
+                    .ok_or_else(|| format!("bad reminder: {v} (use minutes before, e.g. 0 or 30)"))
+            })
+            .collect::<R<Vec<u32>>>()
+            .map(|v| Some(Some(v))),
+        Some(other) => Err(format!("bad reminders: {other} (use a list of minutes, or null)")),
+    }
+}
+
 fn tags_arg(args: &Value) -> Option<Vec<String>> {
     args.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
 }
@@ -55,6 +75,7 @@ fn task_json(t: &Task, lists: &[tend_core::List]) -> Value {
         "start": t.start,
         "deadline": t.deadline,
         "estimate_minutes": t.estimate_minutes,
+        "reminders": t.reminders,
         "priority": priority,
         "repeat": t.rrule,
         "tags": t.tags,
@@ -179,6 +200,7 @@ impl Server {
                     "events": r.events.iter().map(|e| json!({
                         "id": e.id, "title": e.title, "start": e.start, "end": e.end, "all_day": e.all_day,
                         "location": e.location, "notes": e.notes, "repeat": e.rrule, "time_zone": e.tz,
+                        "reminders": e.reminders,
                     })).collect::<Vec<_>>(),
                 }))
             }
@@ -253,6 +275,7 @@ impl Server {
                             .get("estimate_minutes")
                             .and_then(Value::as_u64)
                             .map(|m| m.min(u32::MAX as u64) as u32),
+                        reminders: reminders_arg(args)?.flatten(),
                     })
                     .map_err(s)?;
                 Ok(task_json(&t, &st.lists().map_err(s)?))
@@ -273,7 +296,11 @@ impl Server {
                     start: cur.start.clone(),
                     deadline: cur.deadline.clone(),
                     estimate_minutes: cur.estimate_minutes,
+                    reminders: cur.reminders.clone(),
                 };
+                if let Some(v) = reminders_arg(args)? {
+                    input.reminders = v;
+                }
                 if let Some(v) = opt_field(args, "start") {
                     input.start = v;
                 }
@@ -362,6 +389,7 @@ impl Server {
                         "notes": o.event.notes,
                         "repeat": o.event.rrule,
                         "time_zone": o.event.tz,
+                        "reminders": o.event.reminders,
                     })).collect::<Vec<_>>(),
                     "tasks_due": tasks.iter().map(|t| task_json(t, &lists)).collect::<Vec<_>>(),
                 }))
@@ -380,6 +408,7 @@ impl Server {
                         all_day,
                         rrule: str_arg(args, "repeat").map(str::to_string),
                         tz: str_arg(args, "time_zone").map(str::to_string),
+                        reminders: reminders_arg(args)?.flatten(),
                     })
                     .map_err(s)?;
                 Ok(serde_json::to_value(e).map_err(s)?)
@@ -397,7 +426,11 @@ impl Server {
                     all_day: cur.all_day,
                     rrule: cur.rrule,
                     tz: cur.tz,
+                    reminders: cur.reminders,
                 };
+                if let Some(v) = reminders_arg(args)? {
+                    input.reminders = v;
+                }
                 if let Some(v) = str_arg(args, "title") {
                     input.title = v.to_string();
                 }
@@ -465,6 +498,12 @@ fn tool(
 pub fn definitions() -> Vec<Value> {
     let date = "YYYY-MM-DD, or YYYY-MM-DDTHH:MM for a time (local time)";
     let repeat = "iCalendar RRULE, e.g. FREQ=DAILY, FREQ=WEEKLY;BYDAY=MO,WE, FREQ=MONTHLY. Null to stop repeating.";
+    let reminders = json!({
+        "type": ["array", "null"],
+        "items": { "type": "integer", "minimum": 0 },
+        "maxItems": 5,
+        "description": "When to remind, in minutes before it is due or starts (for an all-day or date-only item, before the start of its day). [] for none; null for the profile's default."
+    });
     let task_fields = json!({
         "title": { "type": "string" },
         "notes": { "type": "string" },
@@ -476,6 +515,7 @@ pub fn definitions() -> Vec<Value> {
         "tags": { "type": "array", "items": { "type": "string" } },
         "list": { "type": ["string", "null"], "description": "List name or id. A new name creates the list." },
         "repeat": { "type": ["string", "null"], "description": repeat },
+        "reminders": reminders,
     });
     let mut create_task = task_fields.clone();
     create_task["parent_id"] = json!({ "type": "string", "description": "Make this a subtask of that task." });
@@ -493,6 +533,7 @@ pub fn definitions() -> Vec<Value> {
             "type": ["string", "null"],
             "description": "IANA time zone the start and end are in, e.g. America/New_York. Leave out for the device's own time."
         },
+        "reminders": reminders,
     });
     let mut update_event = event_fields.clone();
     update_event["id"] = json!({ "type": "string" });
@@ -669,10 +710,16 @@ mod tests {
             json!({"title": "Buy milk", "due": "2026-12-20", "priority": "high", "tags": ["errands"], "list": "Groceries"}),
         );
         assert_eq!(t["list"], "Groceries");
+        assert_eq!(t["reminders"], Value::Null, "the profile's default");
         let id = t["id"].as_str().unwrap();
+        let t = ok(&srv, "update_task", json!({"id": id, "reminders": [60, 0]}));
+        assert_eq!(t["reminders"], json!([0, 60]));
         let t = ok(&srv, "update_task", json!({"id": id, "due": null, "notes": "oat"}));
         assert_eq!(t["due"], Value::Null);
         assert_eq!(t["priority"], "high");
+        assert_eq!(t["reminders"], json!([0, 60]), "left out: kept");
+        assert_eq!(call(&srv, "update_task", json!({"id": id, "reminders": [-5]}))["isError"], true);
+        assert_eq!(call(&srv, "update_task", json!({"id": id, "reminders": "soon"}))["isError"], true);
         assert_eq!(ok(&srv, "list_tasks", json!({"tag": "#errands"})).as_array().unwrap().len(), 1);
         assert_eq!(ok(&srv, "list_tasks", json!({"sort": "priority"})).as_array().unwrap().len(), 1);
         assert_eq!(call(&srv, "list_tasks", json!({"sort": "random"}))["isError"], true);
@@ -684,9 +731,18 @@ mod tests {
         assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);
         assert_eq!(ok(&srv, "list_tasks", json!({})).as_array().unwrap().len(), 0);
 
-        ok(&srv, "create_event", json!({"title": "Dentist", "start": "2026-12-15T10:00", "end": "2026-12-15T11:00"}));
+        let e = ok(
+            &srv,
+            "create_event",
+            json!({"title": "Dentist", "start": "2026-12-15T10:00", "end": "2026-12-15T11:00", "reminders": [1440, 30]}),
+        );
+        let e = ok(&srv, "update_event", json!({"id": e["id"], "reminders": null}));
+        assert_eq!(e["reminders"], Value::Null, "null: back to the default");
+        let e = ok(&srv, "update_event", json!({"id": e["id"], "reminders": []}));
         let a = ok(&srv, "agenda", json!({"from": "2026-12-15"}));
         assert_eq!(a["events"][0]["title"], "Dentist");
+        assert_eq!(a["events"][0]["reminders"], json!([]), "none");
+        assert_eq!(e["reminders"], json!([]));
         assert_eq!(call(&srv, "update_task", json!({"id": "missing"}))["isError"], true);
         // Odd input is an error for Claude, not a crash.
         assert_eq!(call(&srv, "agenda", json!({"from": "día 15 de diciembre"}))["isError"], true);

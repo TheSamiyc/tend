@@ -961,6 +961,43 @@ mod tests {
     }
 
     #[test]
+    fn item_reminders_sync_but_snoozes_stay_local() {
+        let (_d, folder, key, a, b) = pair();
+        let t = a
+            .create_task(crate::TaskInput {
+                title: "Call".into(),
+                due: Some("2026-12-14T14:00".into()),
+                reminders: Some(vec![0, 30]),
+                ..Default::default()
+            })
+            .unwrap();
+        let r = a
+            .reminders_between(
+                &Default::default(),
+                crate::time::parse("2026-12-14T00:00").unwrap(),
+                crate::time::parse("2026-12-14T14:00").unwrap(),
+            )
+            .unwrap()
+            .remove(0);
+        a.snooze_reminder(&r, "2026-12-14T15:00").unwrap();
+        round(&folder, &key, &a, &b);
+        assert_eq!(b.task(&t.id).unwrap().reminders, Some(vec![0, 30]));
+        let later = |s: &Store| {
+            s.reminders_between(
+                &Default::default(),
+                crate::time::parse("2026-12-14T14:30").unwrap(),
+                crate::time::parse("2026-12-14T15:30").unwrap(),
+            )
+            .unwrap()
+            .len()
+        };
+        assert_eq!((later(&a), later(&b)), (1, 0));
+        set(&b, "tasks", &t.id, "reminders", "[]");
+        round(&folder, &key, &a, &b);
+        assert_eq!(a.task(&t.id).unwrap().reminders, Some(vec![]));
+    }
+
+    #[test]
     fn edits_to_different_fields_both_survive() {
         let (_d, folder, key, a, b) = pair();
         let id = task(&a, "Pay rent");

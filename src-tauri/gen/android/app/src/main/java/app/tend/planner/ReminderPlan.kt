@@ -58,6 +58,35 @@ object ReminderPlan {
     return Step(show, missed, next, maxOf(shownUpTo, upTo))
   }
 
+  /** How long the notification's Snooze button puts a reminder off. */
+  const val SNOOZE_MINUTES = 10
+
+  /** [at] as local wall-clock time in [tz], `yyyy-MM-ddTHH:mm`. */
+  fun format(at: Long, tz: TimeZone): String {
+    val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.ROOT)
+    f.timeZone = tz
+    return f.format(java.util.Date(at))
+  }
+
+  /**
+   * [item] again [minutes] from [now], rounded up to the next whole minute (plan times have no
+   * seconds), so it never comes back early.
+   */
+  fun snooze(item: PlanItem, now: Long, minutes: Int, tz: TimeZone): PlanItem {
+    val at = now + minutes * 60_000L
+    val up = (at + 59_999L) / 60_000L * 60_000L
+    return item.copy(at = format(up, tz))
+  }
+
+  /**
+   * Adds [snoozed] to [snoozes]: one per notification id, so snoozing again moves it. Drops the
+   * ones already shown (at or before [shownUpTo]) and any that can't be read.
+   */
+  fun keepSnoozes(snoozes: List<PlanItem>, snoozed: PlanItem?, shownUpTo: Long, tz: TimeZone): List<PlanItem> {
+    val all = snoozes.filter { it.id != snoozed?.id } + listOfNotNull(snoozed)
+    return all.filter { (timeOf(it.at, tz) ?: return@filter false) > shownUpTo }
+  }
+
   /** The title and text of the notice for reminders missed while the phone was off. */
   fun missedNotice(missed: List<PlanItem>): Pair<String, String> {
     val title = if (missed.size == 1) "1 reminder while your phone was off"
