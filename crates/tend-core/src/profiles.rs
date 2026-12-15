@@ -48,6 +48,20 @@ pub struct Profile {
     /// working copy, which the app copies to and from this folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_remote: Option<SyncRemote>,
+    /// This profile's own reminder times. None: the app's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminders: Option<crate::ReminderSettings>,
+}
+
+impl Profile {
+    /// The reminder settings that apply to this profile: its own times, or
+    /// the app's. Reminders are on only if they are on for the app and for
+    /// this profile.
+    pub fn reminder_settings(&self, app: &crate::ReminderSettings) -> crate::ReminderSettings {
+        let mut s = self.reminders.clone().unwrap_or_else(|| app.clone());
+        s.enabled = app.enabled && self.notify;
+        s
+    }
 }
 
 /// A sync folder reached through Android's folder picker.
@@ -227,6 +241,7 @@ impl ProfileManager {
             last_synced: None,
             addons: Default::default(),
             sync_remote: None,
+            reminders: None,
         };
         // Create the database now so a profile always has its file.
         Store::open(self.db_path(&p.id))?;
@@ -240,6 +255,7 @@ impl ProfileManager {
         if profile.name.trim().is_empty() {
             return Err(Error::Invalid("profile name is empty".into()));
         }
+        let reminders = profile.reminders.clone().map(crate::ReminderSettings::clean).transpose()?;
         let slot = self
             .registry
             .profiles
@@ -254,6 +270,7 @@ impl ProfileManager {
             last_synced: slot.last_synced.clone(),
             addons: slot.addons.clone(),
             sync_remote: slot.sync_remote.clone(),
+            reminders,
             ..profile
         };
         *slot = profile.clone();
@@ -550,6 +567,29 @@ impl ProfileManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_can_have_their_own_reminder_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = ProfileManager::open(dir.path()).unwrap();
+        let app = crate::ReminderSettings::default();
+        let mut p = m.active().unwrap().clone();
+        assert_eq!(p.reminder_settings(&app), app, "the app's by default");
+
+        p.reminders = Some(crate::ReminderSettings { event_lead_minutes: 30, day_start: "7:00".into(), enabled: true });
+        let p = m.update(p).unwrap();
+        let own = p.reminder_settings(&app);
+        assert_eq!((own.event_lead_minutes, own.day_start.as_str()), (30, "07:00"));
+        let off = crate::ReminderSettings { enabled: false, ..app.clone() };
+        assert!(!p.reminder_settings(&off).enabled, "the app's switch turns every profile off");
+        let quiet = Profile { notify: false, ..p.clone() };
+        assert!(!quiet.reminder_settings(&app).enabled);
+
+        let bad = Profile { reminders: Some(crate::ReminderSettings { day_start: "noon".into(), ..app }), ..p };
+        assert!(m.update(bad).is_err());
+        let again = ProfileManager::open(dir.path()).unwrap();
+        assert_eq!(again.active().unwrap().reminders.as_ref().unwrap().event_lead_minutes, 30, "saved");
+    }
 
     #[test]
     fn enable_join_and_disable_sync() {

@@ -38,7 +38,7 @@ pub use events::{CancelledOccurrence, Event, EventInput, Occurrence};
 pub use filters::{DueFilter, SavedFilter, TaskFilter, TaskSort};
 pub use ics::ImportSummary;
 pub use profiles::{KeyStore, Profile, ProfileManager, SyncJob, SyncMode, SyncRemote};
-pub use reminders::{split_gap, Reminder, ReminderSettings};
+pub use reminders::{snooze_time, split_gap, Reminder, ReminderSettings, MAX_ITEM_REMINDERS, MAX_REMINDER_LEAD};
 pub use search::SearchResults;
 pub use store::Store;
 pub use sync::{SyncConflict, SyncDevice, SyncReport, SyncRun};

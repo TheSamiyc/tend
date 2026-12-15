@@ -188,13 +188,56 @@ struct Raw {
     exdates: Vec<When>,
     recurrence_id: Option<When>,
     cancelled: bool,
+    /// Its alarms that tend can keep: minutes before the start.
+    alarms: Vec<i64>,
+}
+
+/// An alarm's TRIGGER as minutes before the start, if it is relative to the
+/// start (`-PT15M`, `-P1D`, `PT0S`). Alarms at a fixed time or relative to
+/// the end are left out.
+fn parse_trigger(params: &str, value: &str) -> Option<i64> {
+    let params = params.to_ascii_uppercase();
+    if params.contains("RELATED=END") || params.contains("VALUE=DATE-TIME") {
+        return None;
+    }
+    let v = value.trim().to_ascii_uppercase();
+    let (sign, rest) = match v.strip_prefix('-') {
+        Some(r) => (1, r),
+        None => (-1, v.strip_prefix('+').unwrap_or(&v)),
+    };
+    let rest = rest.strip_prefix('P')?;
+    let (mut secs, mut num, mut time) = (0i64, String::new(), false);
+    for c in rest.chars() {
+        match c {
+            '0'..='9' => num.push(c),
+            'T' if num.is_empty() => time = true,
+            _ => {
+                let n: i64 = num.parse().ok()?;
+                num.clear();
+                secs += n * match (c, time) {
+                    ('W', false) => 7 * 86_400,
+                    ('D', false) => 86_400,
+                    ('H', true) => 3600,
+                    ('M', true) => 60,
+                    ('S', true) => 1,
+                    _ => return None,
+                };
+            }
+        }
+    }
+    if !num.is_empty() {
+        return None;
+    }
+    Some(sign * secs / 60)
 }
 
 fn parse_events(text: &str) -> Vec<Raw> {
     let mut out = Vec::new();
     let mut cur: Option<Raw> = None;
-    // Components inside the event (VALARM...): their properties aren't the event's.
+    // Components inside the event (VALARM...): their properties aren't the
+    // event's. An alarm's trigger is kept as one of its reminders.
     let mut nested = 0usize;
+    let mut in_alarm = false;
     for line in unfold(text) {
         let Some((head, value)) = line.split_once(':') else { continue };
         let (name, params) = head.split_once(';').unwrap_or((head, ""));
@@ -202,13 +245,20 @@ fn parse_events(text: &str) -> Vec<Raw> {
         if cur.is_some() {
             if name == "BEGIN" {
                 nested += 1;
+                in_alarm = nested == 1 && value.trim().eq_ignore_ascii_case("VALARM");
                 continue;
             }
             if name == "END" && nested > 0 {
                 nested -= 1;
+                in_alarm = false;
                 continue;
             }
             if nested > 0 {
+                if in_alarm && name == "TRIGGER" {
+                    if let (Some(m), Some(r)) = (parse_trigger(params, value), cur.as_mut()) {
+                        r.alarms.push(m);
+                    }
+                }
                 continue;
             }
         }
@@ -255,7 +305,30 @@ impl Raw {
                 None => r.to_string(),
             }),
             tz: zone.map(|z| z.name().to_string()),
+            reminders: self.reminders(all_day),
         })
+    }
+
+    /// Its alarms as tend reminders. An all-day event's alarms count from
+    /// midnight, tend's from the start of the day, so they become whole days
+    /// before it. None when it has none, so a re-import keeps what was set here.
+    fn reminders(&self, all_day: bool) -> Option<Vec<u32>> {
+        if self.alarms.is_empty() {
+            return None;
+        }
+        let mut v: Vec<u32> = self
+            .alarms
+            .iter()
+            .map(|&m| {
+                let m = m.clamp(0, crate::reminders::MAX_REMINDER_LEAD.into());
+                let m = if all_day { (m + 1439) / 1440 * 1440 } else { m };
+                m.min(crate::reminders::MAX_REMINDER_LEAD.into()) as u32
+            })
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v.truncate(crate::reminders::MAX_ITEM_REMINDERS);
+        Some(v)
     }
 }
 
@@ -266,7 +339,7 @@ impl Store {
         let (masters, changed): (Vec<Raw>, Vec<Raw>) =
             parse_events(text).into_iter().partition(|r| r.recurrence_id.is_none());
         for raw in &masters {
-            let Some(input) = raw.input().filter(|_| !raw.cancelled) else {
+            let Some(mut input) = raw.input().filter(|_| !raw.cancelled) else {
                 summary.skipped += 1;
                 continue;
             };
@@ -275,7 +348,12 @@ impl Store {
                 None => None,
             };
             let res = match existing {
-                Some(id) => self.update_event(&id, input).map(|e| (e, true)),
+                Some(id) => {
+                    if input.reminders.is_none() {
+                        input.reminders = self.event(&id)?.reminders;
+                    }
+                    self.update_event(&id, input).map(|e| (e, true))
+                }
                 None => match input.clean() {
                     Ok(input) => self.insert_event(input, raw.uid.as_deref()).map(|e| (e, false)),
                     Err(e) => Err(e),
@@ -320,6 +398,9 @@ impl Store {
                 match raw.input() {
                     Some(mut input) => {
                         input.rrule = None;
+                        if input.reminders.is_none() {
+                            input.reminders = event.reminders.clone();
+                        }
                         self.edit_occurrence(&series, &at, input).map(|_| ())
                     }
                     None => Err(crate::Error::Invalid("no start".into())),
@@ -470,6 +551,15 @@ fn push_event(out: &mut String, e: &Event, series: Option<&Event>, exdates: &[&E
             }
         }
     }
+    for m in e.reminders.iter().flatten() {
+        // For an all-day event the file's alarm counts from midnight, and
+        // tend's from the start of the day: whole days land on the same day.
+        push_line(out, "BEGIN:VALARM");
+        push_line(out, "ACTION:DISPLAY");
+        push_line(out, &format!("DESCRIPTION:{}", escape(&e.title)));
+        push_line(out, &format!("TRIGGER:-PT{m}M"));
+        push_line(out, "END:VALARM");
+    }
     push_line(out, "END:VEVENT");
     Ok(())
 }
@@ -483,7 +573,7 @@ impl Store {
             .conn
             .prepare(&format!("SELECT {EVENT_COLS}, cancelled FROM events WHERE deleted = 0 ORDER BY start, id"))?;
         let rows: Vec<(Event, bool)> =
-            st.query_map([], |r| Ok((event_from_row(r)?, r.get::<_, bool>(12)?)))?.collect::<rusqlite::Result<_>>()?;
+            st.query_map([], |r| Ok((event_from_row(r)?, r.get::<_, bool>(13)?)))?.collect::<rusqlite::Result<_>>()?;
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let mut out = String::new();
         push_line(&mut out, "BEGIN:VCALENDAR");
@@ -559,11 +649,69 @@ END:VCALENDAR\r\n";
         );
         assert_eq!(occ[0].event.tz.as_deref(), Some("America/New_York"));
         assert_eq!(occ[0].event.notes, "Agenda", "the alarm's text must not replace the notes");
+        assert_eq!(occ[0].event.reminders, Some(vec![15]), "the alarm becomes a reminder");
         assert_eq!(occ[1].event.tz.as_deref(), Some("America/New_York"));
         // Importing again changes nothing.
         let r = s.import_ics(ics).unwrap();
         assert_eq!(r, ImportSummary { added: 0, updated: 3, skipped: 1 });
         assert_eq!(s.events_between_in("2026-12-01", "2027-01-01", &madrid).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn alarm_triggers() {
+        assert_eq!(parse_trigger("", "-PT15M"), Some(15));
+        assert_eq!(parse_trigger("RELATED=START", "-P1DT2H"), Some(26 * 60));
+        assert_eq!(parse_trigger("", "-P1W"), Some(7 * 24 * 60));
+        assert_eq!(parse_trigger("", "PT0S"), Some(0));
+        assert_eq!(parse_trigger("", "PT5M"), Some(-5));
+        assert_eq!(parse_trigger("RELATED=END", "-PT15M"), None);
+        assert_eq!(parse_trigger("VALUE=DATE-TIME", "20261215T090000Z"), None);
+        assert_eq!(parse_trigger("", "-PT15"), None);
+        assert_eq!(parse_trigger("", "-P1H"), None);
+    }
+
+    #[test]
+    fn alarms_import_export_and_survive_reimport() {
+        let s = Store::open_in_memory().unwrap();
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a1\r\nSUMMARY:Flight\r\nDTSTART:20261220T080000\r\n\
+BEGIN:VALARM\r\nTRIGGER:-PT2H\r\nEND:VALARM\r\nBEGIN:VALARM\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\n\
+BEGIN:VALARM\r\nTRIGGER:-P1D\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:a2\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20261224\r\n\
+BEGIN:VALARM\r\nTRIGGER:-PT15H\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        s.import_ics(ics).unwrap();
+        let by_title = |s: &Store, t: &str| {
+            s.events_between("2026-12-01", "2027-01-01")
+                .unwrap()
+                .into_iter()
+                .find(|o| o.event.title == t)
+                .unwrap()
+                .event
+        };
+        assert_eq!(by_title(&s, "Flight").reminders, Some(vec![120, 1440]));
+        assert_eq!(by_title(&s, "Holiday").reminders, Some(vec![1440]), "15 h before midnight: the day before");
+
+        // A re-import without alarms keeps the reminders set here.
+        let flight = by_title(&s, "Flight");
+        s.update_event(
+            &flight.id,
+            EventInput {
+                title: flight.title.clone(),
+                start: flight.start.clone(),
+                reminders: Some(vec![30]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.import_ics("BEGIN:VEVENT\r\nUID:a1\r\nSUMMARY:Flight\r\nDTSTART:20261220T090000\r\nEND:VEVENT\r\n").unwrap();
+        let flight = by_title(&s, "Flight");
+        assert_eq!((flight.start.as_str(), flight.reminders.clone()), ("2026-12-20T09:00", Some(vec![30])));
+
+        let text = s.export_ics().unwrap();
+        assert!(text.contains("BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Flight\r\nTRIGGER:-PT30M\r\nEND:VALARM"));
+        let b = Store::open_in_memory().unwrap();
+        b.import_ics(&text).unwrap();
+        assert_eq!(by_title(&b, "Flight").reminders, Some(vec![30]));
+        assert_eq!(by_title(&b, "Holiday").reminders, Some(vec![1440]));
     }
 
     fn input(title: &str, start: &str, end: Option<&str>) -> EventInput {
@@ -576,6 +724,7 @@ END:VCALENDAR\r\n";
             all_day: start.len() == 10,
             rrule: None,
             tz: None,
+            reminders: None,
         }
     }
 

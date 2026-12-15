@@ -30,6 +30,9 @@ pub struct Event {
     /// None: the device's own time, wherever it is.
     #[serde(default)]
     pub tz: Option<String>,
+    /// Its own reminders, in minutes before it starts. None: the default.
+    #[serde(default)]
+    pub reminders: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -44,6 +47,8 @@ pub struct EventInput {
     pub rrule: Option<String>,
     /// See `Event::tz`. Ignored for all-day events.
     pub tz: Option<String>,
+    /// See `Event::reminders`.
+    pub reminders: Option<Vec<u32>>,
 }
 
 /// One appearance of an event on the calendar. Repeating events produce one
@@ -101,6 +106,7 @@ impl EventInput {
         if let Some(z) = &self.tz {
             self.tz = Some(parse_tz(z)?.name().to_string());
         }
+        self.reminders = crate::reminders::clean_offsets(self.reminders)?;
         self.rrule = self.rrule.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
         if let Some(r) = &self.rrule {
             recurrence::validate(r)?;
@@ -110,7 +116,7 @@ impl EventInput {
 }
 
 pub(crate) const EVENT_COLS: &str =
-    "id, title, notes, location, start, end, all_day, rrule, ics_uid, series_id, recurrence_id, tz";
+    "id, title, notes, location, start, end, all_day, rrule, ics_uid, series_id, recurrence_id, tz, reminders";
 
 /// What `cancel_occurrence` did, so it can be undone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -140,6 +146,7 @@ pub(crate) fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
         series_id: r.get(9)?,
         recurrence_id: r.get(10)?,
         tz: r.get(11)?,
+        reminders: crate::reminders::decode_offsets(r.get(12)?),
     })
 }
 
@@ -180,9 +187,22 @@ impl Store {
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_stamp();
         self.conn.execute(
-            "INSERT INTO events (id, title, notes, location, start, end, all_day, rrule, ics_uid, tz, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
-            params![id, input.title, input.notes, input.location, input.start, input.end, input.all_day, input.rrule, ics_uid, input.tz, now],
+            "INSERT INTO events (id, title, notes, location, start, end, all_day, rrule, ics_uid, tz, created_at, updated_at, \
+             reminders) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+            params![
+                id,
+                input.title,
+                input.notes,
+                input.location,
+                input.start,
+                input.end,
+                input.all_day,
+                input.rrule,
+                ics_uid,
+                input.tz,
+                now,
+                crate::reminders::encode_offsets(&input.reminders)
+            ],
         )?;
         self.event(&id)
     }
@@ -194,7 +214,7 @@ impl Store {
         }
         let n = self.conn.execute(
             "UPDATE events SET title = ?2, notes = ?3, location = ?4, start = ?5, end = ?6, \
-             all_day = ?7, rrule = ?8, tz = ?10, deleted = 0, updated_at = ?9 WHERE id = ?1",
+             all_day = ?7, rrule = ?8, tz = ?10, reminders = ?11, deleted = 0, updated_at = ?9 WHERE id = ?1",
             params![
                 id,
                 input.title,
@@ -205,7 +225,8 @@ impl Store {
                 input.all_day,
                 input.rrule,
                 now_stamp(),
-                input.tz
+                input.tz,
+                crate::reminders::encode_offsets(&input.reminders)
             ],
         )?;
         if n == 0 {
@@ -270,10 +291,24 @@ impl Store {
         let now = now_stamp();
         self.conn.execute(
             "INSERT INTO events (id, title, notes, location, start, end, all_day, rrule, series_id, recurrence_id, \
-             tz, cancelled, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?11, 0, ?10, ?10) \
+             tz, reminders, cancelled, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?11, ?12, 0, ?10, ?10) \
              ON CONFLICT(id) DO UPDATE SET title = ?2, notes = ?3, location = ?4, start = ?5, end = ?6, \
-             all_day = ?7, tz = ?11, cancelled = 0, deleted = 0, updated_at = ?10",
-            params![id, input.title, input.notes, input.location, input.start, input.end, input.all_day, series_id, rid, now, input.tz],
+             all_day = ?7, tz = ?11, reminders = ?12, cancelled = 0, deleted = 0, updated_at = ?10",
+            params![
+                id,
+                input.title,
+                input.notes,
+                input.location,
+                input.start,
+                input.end,
+                input.all_day,
+                series_id,
+                rid,
+                now,
+                input.tz,
+                crate::reminders::encode_offsets(&input.reminders)
+            ],
         )?;
         self.event(&id)
     }

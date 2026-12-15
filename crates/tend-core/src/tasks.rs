@@ -34,6 +34,9 @@ pub struct Task {
     pub deadline: Option<String>,
     /// How long it should take, in minutes.
     pub estimate_minutes: Option<u32>,
+    /// Its own reminders, in minutes before it is due. None: the default.
+    #[serde(default)]
+    pub reminders: Option<Vec<u32>>,
 }
 
 /// The editable fields of a task. Used for both create and update.
@@ -51,6 +54,8 @@ pub struct TaskInput {
     pub start: Option<String>,
     pub deadline: Option<String>,
     pub estimate_minutes: Option<u32>,
+    /// See `Task::reminders`.
+    pub reminders: Option<Vec<u32>>,
 }
 
 impl From<&Task> for TaskInput {
@@ -68,6 +73,7 @@ impl From<&Task> for TaskInput {
             start: t.start.clone(),
             deadline: t.deadline.clone(),
             estimate_minutes: t.estimate_minutes,
+            reminders: t.reminders.clone(),
         }
     }
 }
@@ -110,6 +116,7 @@ impl TaskInput {
             }
         }
         self.estimate_minutes = self.estimate_minutes.filter(|m| *m > 0).map(|m| m.min(MAX_ESTIMATE));
+        self.reminders = crate::reminders::clean_offsets(self.reminders)?;
         if let Some(r) = &self.rrule {
             recurrence::validate(r)?;
             let Some(due) = &self.due else {
@@ -134,7 +141,8 @@ impl TaskInput {
 }
 
 const TASK_COLS: &str =
-    "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at, start, deadline, estimate";
+    "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at, start, deadline, estimate, \
+     reminders";
 
 fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -152,6 +160,7 @@ fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
         start: r.get(10)?,
         deadline: r.get(11)?,
         estimate_minutes: r.get(12)?,
+        reminders: crate::reminders::decode_offsets(r.get(13)?),
     })
 }
 
@@ -379,7 +388,7 @@ impl Store {
         let now = now_stamp();
         self.conn.execute(
             "INSERT INTO tasks (id, list_id, parent_id, title, notes, due, priority, rrule, created_at, updated_at, \
-             start, deadline, estimate) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
+             start, deadline, estimate, reminders) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 input.list_id,
@@ -392,7 +401,8 @@ impl Store {
                 now,
                 input.start,
                 input.deadline,
-                input.estimate_minutes
+                input.estimate_minutes,
+                crate::reminders::encode_offsets(&input.reminders)
             ],
         )?;
         self.set_tags(&id, &input.tags)?;
@@ -409,7 +419,7 @@ impl Store {
         self.check_parent(&mut input, Some(id))?;
         let n = self.conn.execute(
             "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, due = ?6, \
-             priority = ?7, rrule = ?8, updated_at = ?9, start = ?10, deadline = ?11, estimate = ?12 \
+             priority = ?7, rrule = ?8, updated_at = ?9, start = ?10, deadline = ?11, estimate = ?12, reminders = ?13 \
              WHERE id = ?1 AND deleted = 0",
             params![
                 id,
@@ -423,7 +433,8 @@ impl Store {
                 now,
                 input.start,
                 input.deadline,
-                input.estimate_minutes
+                input.estimate_minutes,
+                crate::reminders::encode_offsets(&input.reminders)
             ],
         )?;
         if n == 0 {

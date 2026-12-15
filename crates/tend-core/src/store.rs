@@ -156,6 +156,28 @@ CREATE TABLE templates (
     deleted INTEGER NOT NULL DEFAULT 0
 );
 "#,
+    r#"
+-- An item's own reminders: a JSON array of minutes before it (before the
+-- start of its day, for date-only items). NULL: the profile's default.
+ALTER TABLE tasks ADD COLUMN reminders TEXT;
+ALTER TABLE events ADD COLUMN reminders TEXT;
+-- Reminders put off until later. Kept on this device only: a snooze is
+-- about the notification someone just saw here.
+-- key is the reminder's own key; kind, item_id and item_when say what it is
+-- about, as on Reminder.
+CREATE TABLE snoozed (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    item_when TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    until TEXT NOT NULL
+);
+CREATE INDEX snoozed_until ON snoozed(until);
+-- Reminders put away from the recent reminders list.
+ALTER TABLE notified ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 impl Store {

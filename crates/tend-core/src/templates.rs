@@ -25,6 +25,8 @@ pub struct TemplateSpec {
     pub due_time: Option<String>,
     /// Titles of its subtasks, in order.
     pub subtasks: Vec<String>,
+    /// Its task's own reminders. None: the profile's default.
+    pub reminders: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -60,6 +62,7 @@ impl TemplateSpec {
             ),
             _ => None,
         };
+        self.reminders = crate::reminders::clean_offsets(self.reminders)?;
         // The rest (tags, priority, repeat rule) is checked like any task's.
         self.input(None).clean()?;
         Ok(self)
@@ -86,6 +89,7 @@ impl TemplateSpec {
             start: None,
             deadline: None,
             estimate_minutes: self.estimate_minutes,
+            reminders: self.reminders.clone(),
         }
     }
 }
@@ -150,6 +154,7 @@ impl Store {
             due_in_days,
             due_time,
             subtasks: subtasks.into_iter().map(|s| s.title).collect(),
+            reminders: t.reminders,
         };
         self.create_template(name, spec)
     }
