@@ -355,6 +355,11 @@ pub fn run() {
     }
     let (sync_tx, sync_rx) = std::sync::mpsc::channel();
     let (remind_tx, remind_rx) = std::sync::mpsc::channel();
+    #[cfg(mobile)]
+    {
+        // Opens the new APK's download for updates.
+        builder = builder.plugin(tauri_plugin_opener::init());
+    }
     builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())

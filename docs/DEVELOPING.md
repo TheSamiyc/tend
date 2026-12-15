@@ -127,6 +127,15 @@ builds and signs the installer and publishes the GitHub release with
 and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Releases have to be downloadable
 without signing in, so the repository must be public.
 
+On Android, tend checks the same `latest.json` and, when there's a newer
+version, opens `tend-android.apk` from that release so Android can download
+and install it (Android doesn't allow apps to update themselves silently
+outside an app store). The APK is signed with the release keystore from the
+`ANDROID_KEYSTORE` (base64) and `ANDROID_KEYSTORE_PASSWORD` secrets, key alias
+`tend`; `scripts/android-release-signing.py` adds the signing settings to the
+generated Android project. Every APK must be signed with that same keystore,
+or Android refuses to install it over the old one.
+
 If the private key is lost, make a new pair with `npx tauri signer generate`,
 put the new public key in `tauri.conf.json`, and everyone has to install the
 next version by hand once.

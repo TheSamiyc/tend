@@ -1,4 +1,5 @@
 // New versions: a quiet check after start and twice a day, and a button in Settings.
+// Desktop installs the update itself; Android opens the new APK to install.
 import { invoke } from "@tauri-apps/api/core";
 import { dialog, h, isPhone, toast } from "./dom";
 
@@ -26,12 +27,14 @@ export async function checkForUpdates(manual: boolean) {
   }
   asking = true;
   const ok = await dialog(`tend ${update.version} is available`, [
-    h("p", {}, `You have ${update.current}. Updating takes a few seconds and restarts tend. Your tasks and settings stay as they are.`),
+    h("p", {}, isPhone
+      ? `You have ${update.current}. tend will download the new version. Open the download and tap Install. Your tasks and settings stay as they are.`
+      : `You have ${update.current}. Updating takes a few seconds and restarts tend. Your tasks and settings stay as they are.`),
     update.notes ? h("pre", { class: "snippet" }, update.notes) : null,
-  ].filter(Boolean) as Node[], "Update now");
+  ].filter(Boolean) as Node[], isPhone ? "Download" : "Update now");
   asking = false;
   if (!ok) return;
-  toast("Downloading the update…");
+  if (!isPhone) toast("Downloading the update…");
   try {
     await invoke("update_install");
   } catch (e) {
@@ -39,16 +42,14 @@ export async function checkForUpdates(manual: boolean) {
   }
 }
 
-/** Check shortly after start, then every 12 hours (desktop only). */
+/** Check shortly after start, then every 12 hours. */
 export function startUpdateChecks() {
-  if (isPhone) return;
   setTimeout(() => checkForUpdates(false), 15_000);
   setInterval(() => checkForUpdates(false), 12 * 60 * 60 * 1000);
 }
 
 /** The Updates part of Settings. */
 export async function updatesSection(): Promise<Node[]> {
-  if (isPhone) return [];
   const version = await invoke<string>("app_version").catch(() => "");
   return [
     h("h3", {}, "Updates"),

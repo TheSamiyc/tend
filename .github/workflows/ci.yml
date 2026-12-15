@@ -71,6 +71,9 @@ jobs:
           sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|&\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />|' \
             src-tauri/gen/android/app/src/main/AndroidManifest.xml
           grep -c SCHEDULE_EXACT_ALARM src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          # Check the release-signing patch still fits the generated project
+          # (the debug build below doesn't use it).
+          python3 scripts/android-release-signing.py
       - run: npx tauri android build --debug --apk --target aarch64 --ci
       - uses: actions/upload-artifact@v4
         with:
