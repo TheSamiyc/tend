@@ -5,6 +5,7 @@
 //! this crate, so they always agree on the data format.
 
 pub mod addons;
+pub mod bulk;
 pub mod error;
 pub mod events;
 pub mod filters;
@@ -30,6 +31,7 @@ pub fn time_format(dt: chrono::NaiveDateTime, date_only: bool) -> String {
     time::format(dt, date_only)
 }
 
+pub use bulk::BulkTaskChange;
 pub use error::{Error, Result};
 pub use events::{CancelledOccurrence, Event, EventInput, Occurrence};
 pub use filters::{DueFilter, SavedFilter, TaskFilter, TaskSort};

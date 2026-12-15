@@ -53,6 +53,25 @@ pub struct TaskInput {
     pub estimate_minutes: Option<u32>,
 }
 
+impl From<&Task> for TaskInput {
+    /// The task's editable fields, to change some and save.
+    fn from(t: &Task) -> Self {
+        TaskInput {
+            title: t.title.clone(),
+            notes: t.notes.clone(),
+            list_id: t.list_id.clone(),
+            parent_id: t.parent_id.clone(),
+            due: t.due.clone(),
+            priority: t.priority,
+            rrule: t.rrule.clone(),
+            tags: t.tags.clone(),
+            start: t.start.clone(),
+            deadline: t.deadline.clone(),
+            estimate_minutes: t.estimate_minutes,
+        }
+    }
+}
+
 /// Longest estimate tend takes: a year of minutes.
 const MAX_ESTIMATE: u32 = 525_600;
 
@@ -384,7 +403,7 @@ impl Store {
         self.atomic(|| self.update_task_inner(id, input))
     }
 
-    fn update_task_inner(&self, id: &str, input: TaskInput) -> Result<Task> {
+    pub(crate) fn update_task_inner(&self, id: &str, input: TaskInput) -> Result<Task> {
         let mut input = input.clean()?;
         let now = now_stamp();
         self.check_parent(&mut input, Some(id))?;
@@ -461,7 +480,7 @@ impl Store {
         self.atomic(|| self.complete_task_inner(id))
     }
 
-    fn complete_task_inner(&self, id: &str) -> Result<Task> {
+    pub(crate) fn complete_task_inner(&self, id: &str) -> Result<Task> {
         let t = self.task(id)?;
         let now = now_stamp();
         if let (Some(rule), Some(due)) = (&t.rrule, &t.due) {

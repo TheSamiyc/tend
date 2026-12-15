@@ -43,6 +43,10 @@
       return filter.sort === "title" ? [...out].sort((a, b) => a.title.localeCompare(b.title)) : out;
     },
     filters: () => db.filters,
+    tasks_bulk_update: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
+    tasks_bulk_complete: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
+    tasks_bulk_delete: () => null,
+    tasks_bulk_restore: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
     filter_create: ({ name, filter }) => { const f = { id: `f${db.filters.length + 1}`, name, filter }; db.filters.push(f); return f; },
     filter_update: ({ id, name, filter }) => {
       const f = db.filters.find((x) => x.id === id);

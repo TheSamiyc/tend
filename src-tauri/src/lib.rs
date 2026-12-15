@@ -22,8 +22,8 @@ use std::path::Path;
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tend_core::{
-    CancelledOccurrence, Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, SavedFilter,
-    Store, SyncMode, Task, TaskFilter, TaskInput,
+    BulkTaskChange, CancelledOccurrence, Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager,
+    SavedFilter, Store, SyncMode, Task, TaskFilter, TaskInput,
 };
 
 type Res<T> = Result<T, tend_core::Error>;
@@ -148,6 +148,26 @@ fn search(state: State<AppState>, query: String) -> Res<tend_core::SearchResults
 #[tauri::command]
 fn tasks_today(state: State<AppState>, until: String) -> Res<Vec<Task>> {
     state.store.lock().unwrap().tasks_today(&until)
+}
+
+#[tauri::command]
+fn tasks_bulk_update(state: State<AppState>, ids: Vec<String>, change: BulkTaskChange) -> Res<Vec<Task>> {
+    write(&state, |s| s.bulk_update_tasks(&ids, &change))
+}
+
+#[tauri::command]
+fn tasks_bulk_complete(state: State<AppState>, ids: Vec<String>) -> Res<Vec<Task>> {
+    write(&state, |s| s.bulk_complete_tasks(&ids))
+}
+
+#[tauri::command]
+fn tasks_bulk_delete(state: State<AppState>, ids: Vec<String>) -> Res<()> {
+    write(&state, |s| s.bulk_delete_tasks(&ids))
+}
+
+#[tauri::command]
+fn tasks_bulk_restore(state: State<AppState>, ids: Vec<String>) -> Res<Vec<Task>> {
+    write(&state, |s| s.bulk_restore_tasks(&ids))
 }
 
 #[tauri::command]
@@ -615,6 +635,10 @@ pub fn run() {
             tasks_due_between,
             tasks_on_calendar,
             filter_tasks,
+            tasks_bulk_update,
+            tasks_bulk_complete,
+            tasks_bulk_delete,
+            tasks_bulk_restore,
             filters,
             filter_create,
             filter_update,

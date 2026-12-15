@@ -354,6 +354,37 @@ test("Filters can be saved, edited and deleted, and lists sorted", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("Several tasks can be chosen and changed at once", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "All tasks" }).click();
+  await page.getByRole("button", { name: "Choose…" }).click();
+  await page.getByText("0 tasks chosen").waitFor();
+  assert(!(await page.getByLabel("Add a task").isVisible()), "no quick-add while choosing");
+  await page.getByRole("button", { name: "Water plants" }).click();
+  await page.getByLabel("Select Answer email").check();
+  await page.getByText("2 tasks chosen").waitFor();
+  await page.getByRole("button", { name: "Change…" }).click();
+  await page.getByRole("heading", { name: "Change 2 tasks" }).waitFor();
+  const dlg = page.locator("dialog[open]");
+  await dlg.locator("select[name=priority]").selectOption({ label: "High" });
+  await dlg.locator("select[name=due_mode]").selectOption("clear");
+  await dlg.getByLabel("Add tags").fill("#Home");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "tasks_bulk_update"));
+  const [upd] = await calls(page, "tasks_bulk_update");
+  assert(upd.args.ids.length === 2, "two tasks");
+  assert(JSON.stringify(upd.args.change) === '{"due":null,"priority":3,"add_tags":["Home"]}', JSON.stringify(upd.args.change));
+  // Choosing ends after a change; delete one with undo.
+  await page.getByRole("button", { name: "Choose…" }).click();
+  await page.getByRole("button", { name: "Choose all" }).click();
+  await page.getByText("2 tasks chosen").waitFor();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Deleted 2 tasks.").waitFor();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "tasks_bulk_restore"));
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();
@@ -438,6 +469,10 @@ for (const scheme of ["light", "dark"]) {
     await page.getByRole("button", { name: "All tasks" }).click();
     await page.getByLabel("Sort by").waitFor();
     await check("all tasks");
+    await page.getByRole("button", { name: "Choose…" }).click();
+    await page.getByLabel("Select Water plants").check();
+    await check("choosing tasks");
+    await page.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "Calendar" }).click();
     await page.getByRole("button", { name: "Month" }).waitFor();
     await check("month");

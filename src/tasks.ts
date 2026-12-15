@@ -1,4 +1,4 @@
-import { api, CalEvent, emptyQuery, Task, TaskQuery, TaskSort, taskToInput } from "./api";
+import { api, BulkTaskChange, CalEvent, emptyQuery, Task, TaskQuery, TaskSort, taskToInput } from "./api";
 import {
   addDays, attempt, closeDialogOf, confirmDialog, dialog, field, formatDuration, friendlyDue, h, isOverdue, parseDuration,
   repeatLabel, repeatSelect, startOfDay, toast, ymd,
@@ -34,6 +34,10 @@ function chosenSort(f: TaskFilter): TaskSort {
 const PRIORITIES = ["None", "Low", "Medium", "High"];
 
 let showCompleted = false;
+/** Tasks chosen for a bulk change, while choosing; null otherwise. */
+let selection: Set<string> | null = null;
+/** The view the selection was made in: changing views ends it. */
+let selectionView = "";
 /** Keep typing in quick-add after adding a task. */
 let refocusQuickAdd = false;
 
@@ -165,15 +169,23 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
 
 function taskRow(t: Task, children: Task[]): HTMLElement {
   const done = !!t.completed_at;
-  const box = h("input", {
-    type: "checkbox",
-    checked: done,
-    "aria-label": `Complete ${t.title}`,
-    onchange: async () => {
-      await attempt(() => (done ? api.taskReopen(t.id) : api.taskComplete(t.id)));
-      await refresh();
-    },
-  });
+  const chosen = selection?.has(t.id) ?? false;
+  const toggle = () => {
+    if (!selection) return;
+    if (selection.has(t.id)) selection.delete(t.id); else selection.add(t.id);
+    refresh();
+  };
+  const box = selection
+    ? h("input", { type: "checkbox", class: "select-box", checked: chosen, "aria-label": `Select ${t.title}`, onchange: toggle })
+    : h("input", {
+      type: "checkbox",
+      checked: done,
+      "aria-label": `Complete ${t.title}`,
+      onchange: async () => {
+        await attempt(() => (done ? api.taskReopen(t.id) : api.taskComplete(t.id)));
+        await refresh();
+      },
+    });
   const meta = [
     t.due ? h("span", { class: `chip${!done && isOverdue(t.due) ? " overdue" : ""}` }, friendlyDue(t.due)) : null,
     t.deadline ? h("span", { class: `chip${!done && isOverdue(t.deadline) ? " overdue" : ""}` },
@@ -186,14 +198,14 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
     children.length ? h("span", { class: "chip" }, `${children.filter((c) => c.completed_at).length}/${children.length}`) : null,
   ].filter(Boolean) as HTMLElement[];
 
-  return h("li", { class: `task p${t.priority}${done ? " done" : ""}` },
+  return h("li", { class: `task p${t.priority}${done ? " done" : ""}${chosen ? " selected" : ""}` },
     h("div", { class: "task-main" },
       box,
-      h("button", { class: "task-body", onclick: () => editTask(t) },
+      h("button", { class: "task-body", "aria-pressed": selection ? String(chosen) : null, onclick: () => (selection ? toggle() : editTask(t)) },
         h("span", { class: "task-title" }, t.title),
         meta.length ? h("span", { class: "task-meta" }, ...meta) : null,
       ),
-      !t.parent_id
+      !t.parent_id && !selection
         ? h("button", { class: "icon subtle", title: "Add subtask", "aria-label": "Add subtask", onclick: () => editTask(null, { parent_id: t.id, list_id: t.list_id }) }, icon("plus"))
         : null,
     ),
@@ -201,7 +213,82 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
   );
 }
 
+/** The bar of actions for the chosen tasks. */
+function bulkBar(shown: Task[]): HTMLElement {
+  const ids = () => shown.filter((t) => selection!.has(t.id)).map((t) => t.id);
+  const n = ids().length;
+  const end = () => { selection = null; return refresh(); };
+  const act = (label: string, run: () => Promise<unknown>, cls = "ghost") =>
+    h("button", { class: cls, disabled: n === 0, onclick: run }, label);
+  return h("div", { class: "bulk-bar", role: "toolbar", "aria-label": "Chosen tasks" },
+    h("span", { class: "bulk-count", "aria-live": "polite" }, n === 1 ? "1 task chosen" : `${n} tasks chosen`),
+    h("button", { class: "ghost", onclick: () => {
+      const all = shown.every((t) => selection!.has(t.id));
+      selection = all ? new Set() : new Set(shown.map((t) => t.id));
+      refresh();
+    } }, shown.length && shown.every((t) => selection!.has(t.id)) ? "Choose none" : "Choose all"),
+    h("span", { class: "spacer" }),
+    act("Complete", async () => {
+      const chosen = ids();
+      if ((await attempt(() => api.tasksBulkComplete(chosen))) === undefined) return;
+      toast(chosen.length === 1 ? "Completed 1 task." : `Completed ${chosen.length} tasks.`);
+      return end();
+    }),
+    act("Change…", async () => {
+      const change = await bulkDialog(ids().length);
+      if (!change) return;
+      if ((await attempt(() => api.tasksBulkUpdate(ids(), change))) === undefined) return;
+      return end();
+    }),
+    act("Delete", async () => {
+      const chosen = ids();
+      if ((await attempt(() => api.tasksBulkDelete(chosen))) === undefined) return;
+      toast(chosen.length === 1 ? "Deleted 1 task." : `Deleted ${chosen.length} tasks.`,
+        { label: "Undo", run: () => attempt(() => api.tasksBulkRestore(chosen)).then(refresh) });
+      return end();
+    }, "ghost danger"),
+    h("button", { class: "primary", onclick: end }, "Done"),
+  );
+}
+
+/** What to change on the chosen tasks; parts left at "Keep" aren't changed. */
+async function bulkDialog(count: number): Promise<BulkTaskChange | null> {
+  const KEEP = "__keep";
+  const dueMode = h("select", { name: "due_mode", "aria-label": "Due date" },
+    h("option", { value: KEEP }, "Keep"), h("option", { value: "clear" }, "No due date"), h("option", { value: "set" }, "Set to…"));
+  const dueDate = h("input", { name: "due", type: "date", "aria-label": "New due date", value: ymd(new Date()) });
+  const dueRow = h("div", { class: "row" }, field("Due date", dueMode), field("", dueDate));
+  const sync = () => { dueDate.hidden = dueMode.value !== "set"; };
+  dueMode.addEventListener("change", sync);
+  sync();
+  const data = await dialog(count === 1 ? "Change 1 task" : `Change ${count} tasks`, [
+    field("List", h("select", { name: "list" },
+      h("option", { value: KEEP }, "Keep"), h("option", { value: "" }, "No list"),
+      ...lists().map((l) => h("option", { value: l.id }, l.name)))),
+    dueRow,
+    field("Priority", h("select", { name: "priority" },
+      h("option", { value: KEEP }, "Keep"), ...PRIORITIES.map((p, i) => h("option", { value: String(i) }, p)))),
+    field("Add tags", h("input", { name: "add_tags", placeholder: "#home #errands" })),
+    field("Remove tags", h("input", { name: "remove_tags", placeholder: "#someday" })),
+  ], "Apply");
+  if (!data) return null;
+  const tags = (k: string) => String(data.get(k) ?? "").split(/[,\s]+/).map((t) => t.replace(/^#/, "")).filter(Boolean);
+  const change: BulkTaskChange = {};
+  const list = String(data.get("list"));
+  if (list !== KEEP) change.list_id = list || null;
+  const mode = String(data.get("due_mode"));
+  if (mode === "clear") change.due = null;
+  if (mode === "set") change.due = String(data.get("due"));
+  const priority = String(data.get("priority"));
+  if (priority !== KEEP) change.priority = Number(priority);
+  if (tags("add_tags").length) change.add_tags = tags("add_tags");
+  if (tags("remove_tags").length) change.remove_tags = tags("remove_tags");
+  return change;
+}
+
 export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
+  const viewKey = JSON.stringify(filter);
+  if (selection && selectionView !== viewKey) selection = null;
   const { title, tasks, events } = await load(filter);
   const byParent = new Map<string, Task[]>();
   for (const t of tasks) if (t.parent_id) byParent.set(t.parent_id, [...(byParent.get(t.parent_id) ?? []), t]);
@@ -273,6 +360,11 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
       }
       await refresh();
     }) : null,
+    tasks.length && !selection ? h("button", { class: "ghost", onclick: () => {
+      selection = new Set();
+      selectionView = viewKey;
+      refresh();
+    } }, "Choose…") : null,
     canShowDone ? h("label", { class: "check small" },
       h("input", { type: "checkbox", checked: showCompleted, onchange: async () => { showCompleted = !showCompleted; await refresh(); } }),
       h("span", {}, "Show completed")) : null,
@@ -283,7 +375,7 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
   main.replaceChildren(
     header,
     // A new task wouldn't necessarily match a search or filter, so they have no quick-add.
-    searching || filter.kind === "filter" ? "" : form,
+    searching || filter.kind === "filter" || selection ? "" : form,
     roots.length
       ? h("ul", { class: "task-list" }, ...roots.map((t) => taskRow(t, byParent.get(t.id) ?? [])))
       : h("p", { class: "empty" },
@@ -300,6 +392,7 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
                 e.rrule ? h("span", { class: "chip" }, "↻ " + repeatLabel(e.rrule)) : null,
                 e.location ? h("span", { class: "chip" }, e.location) : null))))))
       : "",
+    selection ? bulkBar(tasks) : "",
   );
   if (refocusQuickAdd) {
     refocusQuickAdd = false;

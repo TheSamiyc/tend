@@ -106,6 +106,15 @@ export interface SavedFilter {
   filter: TaskQuery;
 }
 
+/** A change to many tasks. Leave a part out to keep it; null clears it. */
+export interface BulkTaskChange {
+  list_id?: string | null;
+  due?: string | null;
+  priority?: number;
+  add_tags?: string[];
+  remove_tags?: string[];
+}
+
 export interface TaskInput {
   title: string;
   notes?: string;
@@ -210,6 +219,10 @@ export const api = {
   search: (query: string) => invoke<{ tasks: Task[]; events: CalEvent[] }>("search", { query }),
   tasksToday: (until: string) => invoke<Task[]>("tasks_today", { until }),
   tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
+  tasksBulkUpdate: (ids: string[], change: BulkTaskChange) => invoke<Task[]>("tasks_bulk_update", { ids, change }),
+  tasksBulkComplete: (ids: string[]) => invoke<Task[]>("tasks_bulk_complete", { ids }),
+  tasksBulkDelete: (ids: string[]) => invoke<void>("tasks_bulk_delete", { ids }),
+  tasksBulkRestore: (ids: string[]) => invoke<Task[]>("tasks_bulk_restore", { ids }),
   filterTasks: (filter: TaskQuery) => invoke<Task[]>("filter_tasks", { filter }),
   filters: () => invoke<SavedFilter[]>("filters"),
   filterCreate: (name: string, filter: TaskQuery) => invoke<SavedFilter>("filter_create", { name, filter }),
