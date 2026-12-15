@@ -914,6 +914,33 @@ mod tests {
     }
 
     #[test]
+    fn occurrences_changed_on_two_devices_all_arrive() {
+        let (_d, folder, key, a, b) = pair();
+        let rule = Some("FREQ=WEEKLY;BYDAY=MO".to_string());
+        let e = a
+            .create_event(EventInput {
+                title: "Standup".into(),
+                start: "2026-12-07T09:00".into(),
+                rrule: rule,
+                ..Default::default()
+            })
+            .unwrap();
+        round(&folder, &key, &a, &b);
+        // Offline: A cancels one week, B moves another; both cancel a third.
+        a.cancel_occurrence(&e.id, "2026-12-14T09:00").unwrap();
+        let moved = EventInput { title: "Standup".into(), start: "2026-12-22T09:00".into(), ..Default::default() };
+        b.edit_occurrence(&e.id, "2026-12-21T09:00", moved).unwrap();
+        a.cancel_occurrence(&e.id, "2026-12-28T09:00").unwrap();
+        b.cancel_occurrence(&e.id, "2026-12-28T09:00").unwrap();
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            let starts: Vec<_> =
+                s.events_between("2026-12-01", "2027-01-01").unwrap().into_iter().map(|o| o.start).collect();
+            assert_eq!(starts, vec!["2026-12-07T09:00", "2026-12-22T09:00"]);
+        }
+    }
+
+    #[test]
     fn edits_to_different_fields_both_survive() {
         let (_d, folder, key, a, b) = pair();
         let id = task(&a, "Pay rent");

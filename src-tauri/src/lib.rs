@@ -22,7 +22,8 @@ use std::path::Path;
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tend_core::{
-    Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode, Task, TaskInput,
+    CancelledOccurrence, Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode,
+    Task, TaskInput,
 };
 
 type Res<T> = Result<T, tend_core::Error>;
@@ -209,6 +210,22 @@ fn event_update(state: State<AppState>, id: String, input: EventInput) -> Res<Ev
 #[tauri::command]
 fn event_delete(state: State<AppState>, id: String) -> Res<()> {
     write(&state, |s| s.delete_event(&id))
+}
+
+/// Change one occurrence of a repeating event (`start` is its `recurrence_id`).
+#[tauri::command]
+fn event_edit_occurrence(state: State<AppState>, series_id: String, start: String, input: EventInput) -> Res<Event> {
+    write(&state, |s| s.edit_occurrence(&series_id, &start, input))
+}
+
+#[tauri::command]
+fn event_cancel_occurrence(state: State<AppState>, series_id: String, start: String) -> Res<CancelledOccurrence> {
+    write(&state, |s| s.cancel_occurrence(&series_id, &start))
+}
+
+#[tauri::command]
+fn event_undo_cancel_occurrence(state: State<AppState>, cancelled: CancelledOccurrence) -> Res<()> {
+    write(&state, |s| s.undo_cancel_occurrence(&cancelled))
 }
 
 #[tauri::command]
@@ -537,6 +554,9 @@ pub fn run() {
             event_create,
             event_update,
             event_delete,
+            event_edit_occurrence,
+            event_cancel_occurrence,
+            event_undo_cancel_occurrence,
             import_ics,
             sync_enable,
             sync_join,

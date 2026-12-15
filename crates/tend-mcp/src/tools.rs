@@ -285,6 +285,7 @@ impl Server {
                         "location": o.event.location,
                         "notes": o.event.notes,
                         "repeat": o.event.rrule,
+                        "time_zone": o.event.tz,
                     })).collect::<Vec<_>>(),
                     "tasks_due": tasks.iter().map(|t| task_json(t, &lists)).collect::<Vec<_>>(),
                 }))
@@ -302,6 +303,7 @@ impl Server {
                         end: str_arg(args, "end").map(str::to_string),
                         all_day,
                         rrule: str_arg(args, "repeat").map(str::to_string),
+                        tz: str_arg(args, "time_zone").map(str::to_string),
                     })
                     .map_err(s)?;
                 Ok(serde_json::to_value(e).map_err(s)?)
@@ -318,6 +320,7 @@ impl Server {
                     end: cur.end,
                     all_day: cur.all_day,
                     rrule: cur.rrule,
+                    tz: cur.tz,
                 };
                 if let Some(v) = str_arg(args, "title") {
                     input.title = v.to_string();
@@ -339,6 +342,9 @@ impl Server {
                 }
                 if let Some(v) = args.get("all_day").and_then(Value::as_bool) {
                     input.all_day = v;
+                }
+                if let Some(v) = opt_field(args, "time_zone") {
+                    input.tz = v;
                 }
                 Ok(serde_json::to_value(st.update_event(id, input).map_err(s)?).map_err(s)?)
             }
@@ -404,6 +410,10 @@ pub fn definitions() -> Vec<Value> {
         "location": { "type": "string" },
         "notes": { "type": "string" },
         "repeat": { "type": ["string", "null"], "description": repeat },
+        "time_zone": {
+            "type": ["string", "null"],
+            "description": "IANA time zone the start and end are in, e.g. America/New_York. Leave out for the device's own time."
+        },
     });
     let mut update_event = event_fields.clone();
     update_event["id"] = json!({ "type": "string" });

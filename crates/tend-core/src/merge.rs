@@ -102,7 +102,22 @@ pub(crate) const TABLES: &[Table] = &[
     },
     Table {
         name: "events",
-        cols: &["title", "notes", "location", "start", "end", "all_day", "rrule", "ics_uid", "created_at", "deleted"],
+        cols: &[
+            "title",
+            "notes",
+            "location",
+            "start",
+            "end",
+            "all_day",
+            "rrule",
+            "ics_uid",
+            "series_id",
+            "recurrence_id",
+            "cancelled",
+            "tz",
+            "created_at",
+            "deleted",
+        ],
         required: &["title", "start", "created_at"],
     },
 ];

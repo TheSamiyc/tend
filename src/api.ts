@@ -97,6 +97,11 @@ export interface CalEvent {
   all_day: boolean;
   rrule: string | null;
   ics_uid: string | null;
+  /** Set on one occurrence of a repeating event that was changed on its own. */
+  series_id?: string | null;
+  recurrence_id?: string | null;
+  /** IANA time zone of start and end; null means the device's own time. */
+  tz?: string | null;
 }
 
 export interface EventInput {
@@ -107,12 +112,21 @@ export interface EventInput {
   end?: string | null;
   all_day?: boolean;
   rrule?: string | null;
+  tz?: string | null;
 }
 
 export interface Occurrence {
   event: CalEvent;
+  /** In the device's own time. */
   start: string;
   end: string;
+  /** For an occurrence of a repeating event: what the single-occurrence calls take. */
+  recurrence_id?: string | null;
+}
+
+export interface CancelledOccurrence {
+  id: string;
+  created: boolean;
 }
 
 export interface ImportSummary {
@@ -175,6 +189,12 @@ export const api = {
   eventCreate: (input: EventInput) => invoke<CalEvent>("event_create", { input }),
   eventUpdate: (id: string, input: EventInput) => invoke<CalEvent>("event_update", { id, input }),
   eventDelete: (id: string) => invoke<void>("event_delete", { id }),
+  eventEditOccurrence: (seriesId: string, start: string, input: EventInput) =>
+    invoke<CalEvent>("event_edit_occurrence", { seriesId, start, input }),
+  eventCancelOccurrence: (seriesId: string, start: string) =>
+    invoke<CancelledOccurrence>("event_cancel_occurrence", { seriesId, start }),
+  eventUndoCancelOccurrence: (cancelled: CancelledOccurrence) =>
+    invoke<void>("event_undo_cancel_occurrence", { cancelled }),
   importIcs: (text: string) => invoke<ImportSummary>("import_ics", { text }),
 };
 
