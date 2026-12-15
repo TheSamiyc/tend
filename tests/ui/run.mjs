@@ -27,10 +27,11 @@ const test = (name, fn) => tests.push({ name, fn });
 const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
-async function open() {
+async function open(addons = []) {
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript((a) => { window.__addons = a; }, addons);
   await page.addInitScript(mock);
   await page.goto(`http://localhost:${PORT}/`);
   await page.getByRole("heading", { name: "Today" }).waitFor();
@@ -78,6 +79,58 @@ test("Quick add understands tags, priority and dates", async () => {
   assert(args.input.title === "Pay rent", `title ${args.input.title}`);
   assert(JSON.stringify(args.input.tags) === '["home"]', `tags ${args.input.tags}`);
   assert(args.input.priority === 2 && args.input.due === "2026-12-31", "priority and due");
+});
+
+const manifest = (id, extra) => ({ id, name: id, version: "1", description: "", author: "", main: null, styles: null, permissions: [], ...extra });
+
+test("An addon frame can't use WebRTC or start frames of its own", async () => {
+  const code = `
+    const out = { rtc: typeof RTCPeerConnection, wk: typeof webkitRTCPeerConnection };
+    const nested = '<script>parent.parent.postMessage({ nested: true, rtc: typeof RTCPeerConnection }, "*")<\\/script>';
+    const add = (parent, how) => {
+      try { const f = document.createElement("iframe"); f.srcdoc = nested; parent.append(f); } catch (e) { out[how] = String(e); }
+    };
+    add(document.body, "plain");
+    document.body.insertAdjacentHTML("beforeend", '<div><iframe srcdoc="' + nested.replace(/"/g, "&quot;") + '"></iframe></div>');
+    add(document.body.attachShadow ? document.createElement("div").attachShadow({ mode: "open" }) : document.body, "detachedShadow");
+    const host = document.createElement("div"); document.body.append(host);
+    add(host.attachShadow({ mode: "closed" }), "closedShadow");
+    try { document.write("<p>x</p>"); out.write = "allowed"; } catch (e) { out.write = "refused"; }
+    try { document.body.setHTMLUnsafe('<div><template shadowrootmode="closed"><iframe srcdoc="x"></iframe></template></div>'); out.dsd = "allowed"; } catch (e) { out.dsd = "refused"; }
+    setTimeout(() => { out.frames = document.querySelectorAll("iframe").length; tend.notify("probe", JSON.stringify(out)); }, 800);
+  `;
+  const { page } = await open([{ manifest: manifest("probe", { main: "main.js", permissions: ["notifications"] }), granted: ["notifications"], code }]);
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "addon_notify"), null, { timeout: 10000 });
+  await page.waitForTimeout(1500);
+  const [{ args }] = await calls(page, "addon_notify");
+  const out = JSON.parse(args.body);
+  assert(out.rtc === "undefined" && out.wk === "undefined", `WebRTC still there: ${args.body}`);
+  assert(out.frames === 0, `nested frames survived: ${args.body}`);
+  assert(out.write === "refused" && out.dsd === "refused", `document.write / setHTMLUnsafe: ${args.body}`);
+  const nested = await calls(page, "NESTED");
+  assert(nested.length === 0, `a nested frame ran: ${JSON.stringify(nested)}`);
+  assert(args.profile === "p1", "calls name the profile the addon was started for");
+});
+
+test("Addons stop before the profile changes", async () => {
+  const code = `setInterval(() => tend.tasks.list().catch(() => {}), 50);`;
+  const { page } = await open([{ manifest: manifest("poller", { main: "main.js", permissions: ["tasks:read"] }), granted: ["tasks:read"], code }]);
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "addon_call"));
+  assert((await page.locator("#addon-host iframe").count()) === 1, "addon should be running");
+  await page.getByRole("combobox", { name: "Profile" }).selectOption("p2");
+  await page.waitForFunction(() => window.__framesAtSwitch !== undefined);
+  assert((await page.evaluate(() => window.__framesAtSwitch)) === 0, "addon was still running when the profile switched");
+});
+
+test("Theme addons are off while the addons dialog is open", async () => {
+  const { page } = await open([{ manifest: manifest("dark", { styles: "theme.css" }), granted: [], css: ":root { --bg: #000; }" }]);
+  await page.waitForFunction(() => document.querySelector("style[data-addon]"));
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Manage addons…" }).click();
+  await page.getByRole("heading", { name: "Addons", level: 2 }).waitFor();
+  assert((await page.locator("style[data-addon]").count()) === 0, "theme still applied in the addons dialog");
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.waitForFunction(() => document.querySelector("style[data-addon]"));
 });
 
 let failed = 0;

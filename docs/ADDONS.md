@@ -30,7 +30,7 @@ The three samples in [`addons/`](../addons) are good starting points:
 ```
 
 - `id`: lowercase letters, digits and dashes. Installing an addon with the
-  same id replaces the old version.
+  same id replaces the old version; tend asks first.
 - `main` and `styles` are both optional, but an addon needs at least one.
   They are paths inside the addon folder.
 - `permissions`: what the script may do. Ask only for what you use.
@@ -59,6 +59,12 @@ A call without its permission fails with an error, and tend tells the person
 once which permission blocked it. Handle the error so your addon still makes
 sense with less access.
 
+tend checks permissions in two places: in the window that runs the addon,
+and again in the app's backend, which also checks that the call is for the
+profile that is open. When the person switches, creates, deletes or joins a
+profile, all running addons are stopped first and only the new profile's
+addons start again.
+
 ## Themes
 
 tend's look comes from CSS variables. A theme usually only overrides them:
@@ -82,6 +88,9 @@ You can also style any element (see [`src/styles.css`](../src/styles.css) for
 class names), but class names can change between versions, while the
 variables are meant to stay. A theme's CSS is loaded into tend itself, so it
 needs no permissions. Fonts and images must be inline (`data:` URLs).
+
+While the addons dialog is open, themes are switched off, so a theme can't
+hide or disguise the buttons that turn addons and permissions on or off.
 
 ## Scripts
 
@@ -144,12 +153,28 @@ A task looks like `{ id, list_id, parent_id, title, notes, due, priority (0-3), 
 
 - `tend.notify(title, body)` shows a system notification.
 - `tend.fetch(url, { method?, headers?, body? })` → `{ status, body }`.
-  Only `http` and `https`. `body` is text (use `JSON.parse`). Responses
+  Only `http` and `https` on the public internet: addresses on the
+  computer itself or on a local or private network (`localhost`,
+  `192.168.x.x`, `10.x.x.x` and the like) are refused, and so are
+  redirects (a 3xx status is returned as is). `body` is text (use `JSON.parse`). Responses
   over 2 MB fail, and requests time out after 20 seconds. Not-OK statuses
   such as 404 are returned, not thrown, so check `status`.
 - `tend.ui.addView({ title })` adds the sidebar page.
 - `tend.on("data-changed", fn)` runs `fn` when tasks or events change,
   including changes from sync, Claude, or other addons.
+
+### What a script can't do
+
+Besides having no direct network access, a script's page has no WebRTC
+(`RTCPeerConnection` and friends are `undefined`), can't create frames of
+its own (`iframe`, `object`, `embed`: they are removed as soon as they are
+added), and can't use `document.write`, `document.open` or
+`setHTMLUnsafe`. Build your page with the DOM or `innerHTML` instead.
+
+These limits narrow the ways a script could send data out without the
+`network` permission, but browsers keep adding features, so they are not a
+guarantee. Treat any addon you turn on as able to send out what it can
+read, and only turn on addons you trust.
 
 ## Trying it out
 

@@ -24,15 +24,29 @@
     task_create: ({ input }) => ({ id: "new", completed_at: null, created_at: "x", notes: "", list_id: null, parent_id: null, rrule: null, ...input }),
     task_delete: ({ id }) => { db.tasks = db.tasks.filter((t) => t.id !== id); return null; },
     task_restore: () => null,
-    addons_list: () => ({ installed: [], samples: [], permissions: {} }),
+    // Tests can install fake addons with window.__addons = [{ manifest, granted, code?, css? }].
+    addons_list: () => ({
+      installed: (window.__addons ?? []).map((a) => ({ manifest: a.manifest, enabled: true, granted: a.granted })),
+      samples: [],
+      permissions: { "tasks:read": "See your tasks and lists", notifications: "Show notifications" },
+    }),
+    addon_file: ({ id, which }) => {
+      const a = (window.__addons ?? []).find((x) => x.manifest.id === id);
+      return which === "main" ? a?.code : a?.css;
+    },
     app_version: () => "0.0.0-test",
+    settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
     update_check: () => null,
     sync_now: () => [],
     sync_disable: () => profile("p1", "Home", "local"),
     profile_delete: () => db.profiles,
     events_between: () => [],
+    // Records how many addon frames were still running when the switch happened.
+    profile_switch: () => { window.__framesAtSwitch = document.querySelectorAll("#addon-host iframe").length; return db.profiles; },
   };
   window.__calls = [];
+  // Messages that reach the top window from frames nested inside an addon.
+  addEventListener("message", (e) => { if (e.data && e.data.nested) window.__calls.push({ cmd: "NESTED", args: e.data }); });
   let nextId = 1;
   window.__TAURI_INTERNALS__ = {
     transformCallback: () => nextId++,

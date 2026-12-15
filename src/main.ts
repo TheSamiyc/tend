@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, List, Profile, ProfilesView, SyncError } from "./api";
 import { attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced } from "./sync";
-import { addonViews, notifyAddons, showAddon, syncAddons } from "./addons";
+import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
 import { renderTasks, TaskFilter } from "./tasks";
 import { renderCalendar } from "./calendar";
@@ -29,10 +29,17 @@ export function lists() {
 
 let addonsProfile: string | null = null;
 
+/** Stop addons before another profile opens; the next refresh restarts them. */
+function stopAddons() {
+  stopAllAddons();
+  addonsProfile = null;
+}
+
 /** Restart addons for the open profile (after switching, or changing addon settings). */
 export async function reloadAddons() {
   addonsProfile = state.profiles?.active ?? null;
-  await attempt(() => syncAddons(() => render()));
+  const profile = addonsProfile;
+  if (profile) await attempt(() => syncAddons(profile, () => render()));
 }
 
 /** Reload everything from the active profile and redraw. */
@@ -170,6 +177,7 @@ async function profileDialog(existing?: Profile) {
     h("label", { class: "check" }, claude, h("span", {}, "Let Claude see this profile")),
   ], existing ? "Save" : "Create", del);
   if (deleted && existing) {
+    stopAddons();
     await attempt(() => api.profileDelete(existing.id));
     return refresh();
   }
@@ -191,6 +199,7 @@ async function profileDialog(existing?: Profile) {
       claude_access: data.get("claude") === "on",
       notify: data.get("notify") === "on",
     });
+    stopAddons();
     await api.profileSwitch(p.id);
   }
   await refresh();
@@ -212,10 +221,14 @@ function sidebar(): HTMLElement {
       const id = (e.target as HTMLSelectElement).value;
       if (id === "__new") return profileDialog();
       if (id === "__join") {
-        if (await joinSync()) await refresh();
-        else render();
+        // Joining opens the new profile, so stop this one's addons first.
+        stopAddons();
+        await joinSync();
+        await refresh();
         return;
       }
+      // Addons run for one profile; stop them before another one opens.
+      stopAddons();
       await attempt(() => api.profileSwitch(id));
       await refresh();
     },

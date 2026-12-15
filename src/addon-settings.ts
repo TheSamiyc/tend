@@ -1,7 +1,7 @@
 // Settings screens for addons: install, remove, and turn on per profile
 // with a permission prompt.
 import { open } from "@tauri-apps/plugin-dialog";
-import { addonApi, AddonsView, Manifest } from "./addons";
+import { addonApi, AddonsView, Manifest, withoutThemes } from "./addons";
 import { attempt, closeDialogOf, confirmDialog, dialog, h, toast } from "./dom";
 import { reloadAddons } from "./main";
 
@@ -24,9 +24,11 @@ export async function manageAddons() {
   for (;;) {
     const view = await attempt(() => addonApi.list());
     if (!view) return;
-    const action = await addonsDialog(view);
+    // Theme addons are taken out while these dialogs are open, so a theme
+    // can't hide or reword the permissions being granted.
+    const action = await withoutThemes(() => addonsDialog(view));
     if (!action) return;
-    await action();
+    await withoutThemes(action);
     await reloadAddons();
   }
 }
@@ -76,6 +78,17 @@ function addonsDialog(view: AddonsView): Promise<(() => Promise<void>) | null> {
       h("button", { type: "button", class: "ghost", onclick: pick(async () => {
         const folder = await open({ directory: true, multiple: false, title: "Choose an addon folder (it contains manifest.json)" });
         if (typeof folder !== "string") return;
+        const check = await attempt(() => addonApi.inspect(folder));
+        if (!check) return;
+        const old = check.replaces;
+        if (old) {
+          const who = (m: Manifest) => `${m.name} ${m.version}${m.author ? ` by ${m.author}` : ""}`;
+          const sure = await confirmDialog(`Replace "${old.name}"?`,
+            `${who(old)} is installed with the same id. Installing ${who(check.manifest)} replaces it ` +
+            "in every profile, and the new version gets the permissions each profile allowed the old one.",
+            "Replace");
+          if (!sure) return;
+        }
         const m = await attempt(() => addonApi.install(folder));
         if (m) toast(`Installed "${m.name}". Turn it on to use it.`);
       }) }, "Install from a folder…"),

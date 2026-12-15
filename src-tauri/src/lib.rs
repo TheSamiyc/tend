@@ -41,7 +41,7 @@ impl AppState {
 }
 
 /// Run a change against the open profile and let sync know about it.
-fn write<T>(state: &State<AppState>, f: impl FnOnce(&Store) -> Res<T>) -> Res<T> {
+pub(crate) fn write<T>(state: &State<AppState>, f: impl FnOnce(&Store) -> Res<T>) -> Res<T> {
     let out = f(&state.store.lock().unwrap())?;
     state.changed();
     Ok(out)
@@ -467,6 +467,8 @@ pub fn run() {
             updates::update_install,
             addons::addons_list,
             addons::addon_install,
+            addons::addon_inspect,
+            addons::addon_call,
             addons::addon_install_sample,
             addons::addon_remove,
             addons::addon_set,

@@ -1,7 +1,6 @@
 // Addon host. Each enabled addon's script runs in a sandboxed iframe with no
 // access to the app; it can only send messages, which are checked here
 // against the permissions the open profile granted it.
-import { api } from "./api";
 import { h, toast } from "./dom";
 
 export interface Manifest {
@@ -27,8 +26,14 @@ export interface AddonsView {
   permissions: Record<string, string>;
 }
 
+export interface AddonCheck {
+  manifest: Manifest;
+  replaces: Manifest | null;
+}
+
 export const addonApi = {
   list: () => invokeT<AddonsView>("addons_list"),
+  inspect: (folder: string) => invokeT<AddonCheck>("addon_inspect", { folder }),
   install: (folder: string) => invokeT<Manifest>("addon_install", { folder }),
   installSample: (id: string) => invokeT<Manifest>("addon_install_sample", { id }),
   remove: (id: string) => invokeT<void>("addon_remove", { id }),
@@ -48,6 +53,8 @@ export interface AddonViewEntry {
 
 interface Running {
   key: string;
+  /** The profile it was started for. Rust refuses its calls in any other. */
+  profile: string;
   frame: HTMLIFrameElement;
   granted: Set<string>;
   name: string;
@@ -68,9 +75,45 @@ export function showAddon(id: string | null) {
   for (const [aid, r] of running) r.frame.hidden = aid !== id;
 }
 
-// The API every addon script gets, as `tend`. It runs inside the sandbox.
+// The API every addon script gets, as `tend`. It runs inside the sandbox,
+// before the addon's own code.
 const PRELUDE = `
 (() => {
+  // The frame's Content-Security-Policy blocks fetch, WebSocket, images and
+  // the like, but not WebRTC, which could send data out without the
+  // "network" permission. So: remove WebRTC here, before the addon's code
+  // runs, and remove any frame the addon creates inside itself, since a new
+  // frame would start with WebRTC intact. This narrows the gap; it is not a
+  // proof, so docs/ADDONS.md says to treat any addon you turn on as able to
+  // send out what it can read.
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCRtpSender",
+    "RTCRtpReceiver", "RTCRtpTransceiver", "RTCIceTransport", "RTCDtlsTransport", "RTCSctpTransport"]) {
+    try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch {}
+  }
+  const FRAMES = /^(IFRAME|FRAME|FRAMESET|OBJECT|EMBED|PORTAL|FENCEDFRAME)$/;
+  const purge = (root) => {
+    if (root.nodeType === 1 && FRAMES.test(root.nodeName)) { root.remove(); return; }
+    if (root.querySelectorAll) for (const el of root.querySelectorAll("iframe,frame,frameset,object,embed,portal,fencedframe")) el.remove();
+  };
+  const watch = (root) => new MutationObserver((records) => {
+    for (const r of records) for (const n of r.addedNodes) purge(n);
+  }).observe(root, { childList: true, subtree: true });
+  watch(document);
+  const attachShadow = Element.prototype.attachShadow;
+  const lock = (obj, name, value) => {
+    try { Object.defineProperty(obj, name, { value, writable: false, configurable: false }); } catch {}
+  };
+  lock(Element.prototype, "attachShadow", function (init) {
+    const root = attachShadow.call(this, init);
+    watch(root);
+    return root;
+  });
+  // Ways to build shadow roots the observer can't see into, or to replace the page.
+  const refuse = () => { throw new Error("not available to addons"); };
+  for (const [obj, name] of [[Document.prototype, "write"], [Document.prototype, "writeln"], [Document.prototype, "open"],
+    [Element.prototype, "setHTMLUnsafe"], [ShadowRoot.prototype, "setHTMLUnsafe"], [Document, "parseHTMLUnsafe"]]) {
+    if (obj && name in obj) lock(obj, name, refuse);
+  }
   let seq = 0;
   const waiting = new Map();
   const listeners = {};
@@ -156,8 +199,9 @@ const BLOCKED: Record<string, string> = {
 
 async function dispatch(id: string, r: Running, method: string, args: any[]): Promise<unknown> {
   const perm = needs[method];
+  // The real check is in Rust (addon_call and friends); this one only explains
+  // a refusal to the person, once per session.
   if (perm && !r.granted.has(perm)) {
-    // Tell the person once per session, so a blocked button doesn't just look broken.
     const key = `${id}:${perm}`;
     if (!warned.has(key)) {
       warned.add(key);
@@ -165,20 +209,13 @@ async function dispatch(id: string, r: Running, method: string, args: any[]): Pr
     }
     throw new Error(`this addon doesn't have the "${perm}" permission`);
   }
+  const profile = r.profile;
   switch (method) {
-    case "tasks.list": return api.tasks(args[0]?.list_id ?? null, !!args[0]?.include_completed);
-    case "tasks.dueBetween": return api.tasksDueBetween(String(args[0]), String(args[1]));
-    case "tasks.lists": return api.lists();
-    case "tasks.create": return api.taskCreate(args[0]);
-    case "tasks.update": return api.taskUpdate(String(args[0]), args[1]);
-    case "tasks.complete": return api.taskComplete(String(args[0]));
-    case "events.between": return api.eventsBetween(String(args[0]), String(args[1]));
-    case "events.create": return api.eventCreate(args[0]);
-    case "events.update": return api.eventUpdate(String(args[0]), args[1]);
-    case "notify": return invoke("addon_notify", { id, title: String(args[0]), body: String(args[1] ?? "") });
+    case "notify":
+      return invoke("addon_notify", { id, profile, title: String(args[0]), body: String(args[1] ?? "") });
     case "fetch": {
       const o = args[1] ?? {};
-      return invoke("addon_fetch", { id, url: String(args[0]), method: o.method ?? null, headers: o.headers ?? null, body: o.body ?? null });
+      return invoke("addon_fetch", { id, profile, url: String(args[0]), method: o.method ?? null, headers: o.headers ?? null, body: o.body ?? null });
     }
     case "ui.addView": {
       if (!views.some((v) => v.addonId === id)) {
@@ -187,7 +224,9 @@ async function dispatch(id: string, r: Running, method: string, args: any[]): Pr
       }
       return null;
     }
-    default: throw new Error(`unknown call: ${method}`);
+    default:
+      if (!perm) throw new Error(`unknown call: ${method}`);
+      return invoke("addon_call", { id, profile, method, args });
   }
 }
 
@@ -206,6 +245,27 @@ addEventListener("message", async (e: MessageEvent) => {
   }
 });
 
+/** Stop every running addon, e.g. just before switching profiles. */
+export function stopAllAddons() {
+  for (const id of [...running.keys()]) stop(id);
+  onViewsChanged();
+}
+
+/**
+ * Take theme addons' CSS out while `fn` runs (the addon and permission
+ * dialogs), so a theme can't hide or reword what the person is agreeing to.
+ */
+export async function withoutThemes<T>(fn: () => Promise<T>): Promise<T> {
+  const styles = [...document.querySelectorAll("style[data-addon]")];
+  styles.forEach((el) => el.remove());
+  try {
+    return await fn();
+  } finally {
+    // Unless the addons were reloaded meanwhile, put the same styles back.
+    if (!document.querySelector("style[data-addon]")) document.head.append(...styles);
+  }
+}
+
 function stop(id: string) {
   running.get(id)?.frame.remove();
   running.delete(id);
@@ -214,7 +274,7 @@ function stop(id: string) {
 }
 
 /** Start, stop and restyle addons to match the open profile. */
-export async function syncAddons(changed: () => void) {
+export async function syncAddons(profile: string, changed: () => void) {
   onViewsChanged = changed;
   host ??= document.body.appendChild(h("div", { id: "addon-host", hidden: true }));
   const list = await addonApi.list();
@@ -223,7 +283,7 @@ export async function syncAddons(changed: () => void) {
   // Themes
   document.querySelectorAll("style[data-addon]").forEach((el) => el.remove());
   for (const a of on.filter((a) => a.manifest.styles)) {
-    const css = await invoke<string>("addon_file", { id: a.manifest.id, which: "styles" }).catch(() => "");
+    const css = await invoke<string>("addon_file", { id: a.manifest.id, profile, which: "styles" }).catch(() => "");
     document.head.append(h("style", { "data-addon": a.manifest.id }, css));
   }
 
@@ -231,18 +291,19 @@ export async function syncAddons(changed: () => void) {
   const wanted = new Map(on.filter((a) => a.manifest.main).map((a) => [a.manifest.id, a]));
   for (const id of [...running.keys()]) {
     const a = wanted.get(id);
-    if (!a || running.get(id)!.key !== a.manifest.version + a.granted.join()) stop(id);
+    const r = running.get(id)!;
+    if (!a || r.profile !== profile || r.key !== a.manifest.version + a.granted.join()) stop(id);
   }
   for (const [id, a] of wanted) {
     if (running.has(id)) continue;
-    const code = await invoke<string>("addon_file", { id, which: "main" }).catch(() => null);
+    const code = await invoke<string>("addon_file", { id, profile, which: "main" }).catch(() => null);
     if (code === null) continue;
     const frame = h("iframe", { sandbox: "allow-scripts allow-forms", title: a.manifest.name, hidden: true });
     // The addon's own CSP: no network or outside files, so `tend.fetch` (which
     // checks the "network" permission) is the only way out.
-    frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}"><style>${frameStyles()}</style><body></body>` +
+    frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}"><meta http-equiv="x-dns-prefetch-control" content="off"><style>${frameStyles()}</style><body></body>` +
       `<script>${PRELUDE}</script><script>${code.replace(/<\/script/gi, "<\\/script")}</script>`;
-    running.set(id, { key: a.manifest.version + a.granted.join(), frame, granted: new Set(a.granted), name: a.manifest.name });
+    running.set(id, { key: a.manifest.version + a.granted.join(), profile, frame, granted: new Set(a.granted), name: a.manifest.name });
     host.append(frame);
   }
   changed();
