@@ -1,5 +1,6 @@
 node_modules/
 dist/
 target/
-src-tauri/gen/
+# Made by tauri-build; the Android project (gen/android) is kept in git.
+src-tauri/gen/schemas/
 *.sqlite

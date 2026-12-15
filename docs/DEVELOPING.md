@@ -194,13 +194,21 @@ version, opens `tend-android.apk` from that release so Android can download
 and install it (Android doesn't allow apps to update themselves silently
 outside an app store). The APK is signed with the release keystore from the
 `ANDROID_KEYSTORE` (base64) and `ANDROID_KEYSTORE_PASSWORD` secrets, key alias
-`tend`; `scripts/android-release-signing.py` adds the signing settings to the
-generated Android project. Every APK must be signed with that same keystore,
+`tend`; the signing settings are in
+`src-tauri/gen/android/app/build.gradle.kts`. Every APK must be signed with that same keystore,
 or Android refuses to install it over the old one.
 
 If the private key is lost, make a new pair with `npx tauri signer generate`,
 put the new public key in `tauri.conf.json`, and everyone has to install the
 next version by hand once.
+
+### The Android project
+
+`src-tauri/gen/android` is kept in git, so Android-only settings and code
+live there (the exact-alarm permission in `AndroidManifest.xml`, release
+signing). Tauri regenerates the files its own `.gitignore` lists on every
+build. After a Tauri upgrade, compare with a fresh `npx tauri android init`
+in a scratch copy and bring over what changed, keeping tend's edits.
 
 CI builds (`ci.yml`) skip the signed update files using
 `src-tauri/tauri.ci.conf.json`, so they don't need the key.
