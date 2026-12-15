@@ -160,7 +160,9 @@ dialog::backdrop { background: #0005; }
 .toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 10px 16px; border-radius: 8px; z-index: 10; box-shadow: 0 6px 20px #0003;
+  display: flex; align-items: center; gap: 14px;
 }
+.toast button { color: inherit; font-weight: 600; text-decoration: underline; }
 
 /* ---- phones ---- */
 @media (max-width: 720px) {

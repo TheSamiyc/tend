@@ -1,6 +1,7 @@
 import { api, Task, taskToInput } from "./api";
 import {
-  addDays, attempt, dialog, field, friendlyDue, h, isOverdue, repeatLabel, repeatSelect, startOfDay, ymd,
+  addDays, attempt, closeDialogOf, confirmDialog, dialog, field, friendlyDue, h, isOverdue, repeatLabel, repeatSelect,
+  startOfDay, toast, ymd,
 } from "./dom";
 import { lists, refresh } from "./main";
 
@@ -80,9 +81,9 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   const notes = h("textarea", { name: "notes", rows: 4 }, t.notes);
   let removed = false;
   const del = task
-    ? h("button", { type: "button", class: "danger", onclick: () => {
+    ? h("button", { type: "button", class: "danger", onclick: (e: Event) => {
         removed = true;
-        (document.querySelector("dialog .ghost") as HTMLButtonElement).click();
+        closeDialogOf(e.currentTarget);
       } }, "Delete")
     : undefined;
 
@@ -95,7 +96,8 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   ], task ? "Save" : "Add", del);
 
   if (removed && task) {
-    await attempt(() => api.taskDelete(task.id));
+    if ((await attempt(() => api.taskDelete(task.id))) === undefined) return;
+    toast(`Deleted "${task.title}".`, { label: "Undo", run: () => attempt(() => api.taskRestore(task.id)).then(refresh) });
     return refresh();
   }
   if (!data) return;
@@ -187,8 +189,10 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
         if (data) { await attempt(() => api.listRename(filter.id, String(data.get("name")))); await refresh(); }
       } }, "Rename"),
       h("button", { class: "ghost danger", onclick: async () => {
-        if (!confirm(`Delete the list "${title}" and its tasks?`)) return;
-        await attempt(() => api.listDelete(filter.id));
+        if (!(await confirmDialog(`Delete "${title}"?`, "The list and every task in it are deleted.", "Delete list"))) return;
+        const id = filter.id;
+        if ((await attempt(() => api.listDelete(id))) === undefined) return;
+        toast(`Deleted the list "${title}".`, { label: "Undo", run: () => attempt(() => api.listRestore(id)).then(refresh) });
         await refresh();
       } }, "Delete"),
     ) : null,

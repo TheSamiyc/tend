@@ -1,6 +1,6 @@
 import { api, CalEvent, Occurrence, Task } from "./api";
 import {
-  addDays, attempt, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek, toast, ymd,
+  addDays, attempt, closeDialogOf, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek, toast, ymd,
 } from "./dom";
 import { refresh } from "./main";
 import { editTask } from "./tasks";
@@ -64,9 +64,9 @@ export async function editEvent(ev: CalEvent | null, day?: Date, hour?: number) 
 
   let removed = false;
   const del = ev
-    ? h("button", { type: "button", class: "danger", onclick: () => {
+    ? h("button", { type: "button", class: "danger", onclick: (e: Event) => {
         removed = true;
-        (document.querySelector("dialog .ghost") as HTMLButtonElement).click();
+        closeDialogOf(e.currentTarget);
       } }, ev.rrule ? "Delete series" : "Delete")
     : undefined;
 
@@ -83,7 +83,8 @@ export async function editEvent(ev: CalEvent | null, day?: Date, hour?: number) 
   ], ev ? "Save" : "Add", del);
 
   if (removed && ev) {
-    await attempt(() => api.eventDelete(ev.id));
+    if ((await attempt(() => api.eventDelete(ev.id))) === undefined) return;
+    toast(`Deleted "${ev.title}".`, { label: "Undo", run: () => attempt(() => api.eventRestore(ev.id)).then(refresh) });
     return refresh();
   }
   if (!data) return;
