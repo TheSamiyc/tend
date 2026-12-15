@@ -4,7 +4,7 @@
 
 A lightweight, local-first, open-source planner for Windows and Android.
 
-- **Tasks** with subtasks, tags, start and due dates, deadlines, time estimates, priorities and repeats, and search across tasks and events
+- **Tasks** with subtasks, tags, start and due dates, deadlines, time estimates, priorities and repeats, sorting, saved filters, and search across tasks and events
 - **Calendar** with day, week, month and agenda views, repeating events (change one or all), optional time zones, tasks placed at their start time, drag to reschedule (mouse or pen), and `.ics` import and export
 - **Reminders** through your system's notifications
 - **Profiles** for different parts of your life. Each profile is either *local only* (never leaves the device) or *synced* (encrypted, through a folder you choose such as Google Drive or Syncthing)

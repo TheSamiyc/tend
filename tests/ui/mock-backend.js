@@ -13,7 +13,11 @@
     tasks: [{
       id: "t1", list_id: null, parent_id: null, title: "Water plants", notes: "", due: ymd, priority: 0,
       rrule: null, completed_at: null, tags: [], created_at: "x",
+    }, {
+      id: "t3", list_id: null, parent_id: null, title: "Answer email", notes: "", due: null, priority: 3,
+      rrule: null, completed_at: null, tags: [], created_at: "x",
     }],
+    filters: [],
   };
   const handlers = {
     profiles: () => db.profiles,
@@ -33,6 +37,19 @@
         : [],
     }),
     tasks: () => db.tasks,
+    // Sorted by title when asked, so tests can see the sort was passed on.
+    filter_tasks: ({ filter }) => {
+      const out = db.tasks.filter((t) => !filter.min_priority || t.priority >= filter.min_priority);
+      return filter.sort === "title" ? [...out].sort((a, b) => a.title.localeCompare(b.title)) : out;
+    },
+    filters: () => db.filters,
+    filter_create: ({ name, filter }) => { const f = { id: `f${db.filters.length + 1}`, name, filter }; db.filters.push(f); return f; },
+    filter_update: ({ id, name, filter }) => {
+      const f = db.filters.find((x) => x.id === id);
+      Object.assign(f, { name, filter });
+      return f;
+    },
+    filter_delete: ({ id }) => { db.filters = db.filters.filter((f) => f.id !== id); return null; },
     task_update: ({ id, input }) => ({ id, completed_at: null, created_at: "x", ...input }),
     task_create: ({ input }) => ({ id: "new", completed_at: null, created_at: "x", notes: "", list_id: null, parent_id: null, rrule: null, ...input }),
     task_delete: ({ id }) => { db.tasks = db.tasks.filter((t) => t.id !== id); return null; },

@@ -22,8 +22,8 @@ use std::path::Path;
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tend_core::{
-    CancelledOccurrence, Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode,
-    Task, TaskInput,
+    CancelledOccurrence, Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, SavedFilter,
+    Store, SyncMode, Task, TaskFilter, TaskInput,
 };
 
 type Res<T> = Result<T, tend_core::Error>;
@@ -148,6 +148,36 @@ fn search(state: State<AppState>, query: String) -> Res<tend_core::SearchResults
 #[tauri::command]
 fn tasks_today(state: State<AppState>, until: String) -> Res<Vec<Task>> {
     state.store.lock().unwrap().tasks_today(&until)
+}
+
+#[tauri::command]
+fn filter_tasks(state: State<AppState>, filter: TaskFilter) -> Res<Vec<Task>> {
+    state.store.lock().unwrap().filter_tasks(&filter)
+}
+
+#[tauri::command]
+fn filters(state: State<AppState>) -> Res<Vec<SavedFilter>> {
+    state.store.lock().unwrap().saved_filters()
+}
+
+#[tauri::command]
+fn filter_create(state: State<AppState>, name: String, filter: TaskFilter) -> Res<SavedFilter> {
+    write(&state, |s| s.create_filter(&name, filter))
+}
+
+#[tauri::command]
+fn filter_update(state: State<AppState>, id: String, name: String, filter: TaskFilter) -> Res<SavedFilter> {
+    write(&state, |s| s.update_filter(&id, &name, filter))
+}
+
+#[tauri::command]
+fn filter_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_filter(&id))
+}
+
+#[tauri::command]
+fn filter_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_filter(&id))
 }
 
 #[tauri::command]
@@ -584,6 +614,12 @@ pub fn run() {
             tasks_with_tag,
             tasks_due_between,
             tasks_on_calendar,
+            filter_tasks,
+            filters,
+            filter_create,
+            filter_update,
+            filter_delete,
+            filter_restore,
             tasks_today,
             search,
             tags,

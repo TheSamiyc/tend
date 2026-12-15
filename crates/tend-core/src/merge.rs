@@ -123,6 +123,11 @@ pub(crate) const TABLES: &[Table] = &[
         ],
         required: &["title", "start", "created_at"],
     },
+    Table {
+        name: "filters",
+        cols: &["name", "spec", "position", "created_at", "deleted"],
+        required: &["name", "created_at"],
+    },
 ];
 
 /// Tasks' tags travel as one field holding the sorted list.

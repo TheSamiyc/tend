@@ -1,10 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import { api, List, Profile, ProfilesView, SyncError } from "./api";
+import { api, List, Profile, ProfilesView, SavedFilter, SyncError } from "./api";
 import { attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced, syncDetails } from "./sync";
 import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
 import { renderTasks, TaskFilter } from "./tasks";
+import { filterDialog } from "./filters";
 import { renderCalendar } from "./calendar";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
@@ -13,8 +14,10 @@ import { applyAccent, DEFAULT_COLOR } from "./theme";
 export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "addon"; id: string };
 
 const state: {
-  profiles: ProfilesView | null; lists: List[]; tags: string[]; view: View; navOpen: boolean; syncErrors: SyncError[];
+  profiles: ProfilesView | null; lists: List[]; tags: string[]; filters: SavedFilter[]; view: View; navOpen: boolean;
+  syncErrors: SyncError[];
 } = {
+  filters: [],
   syncErrors: [],
   profiles: null,
   lists: [],
@@ -27,6 +30,10 @@ const app = document.getElementById("app")!;
 
 export function lists() {
   return state.lists;
+}
+
+export function savedFilters() {
+  return state.filters;
 }
 
 let addonsProfile: string | null = null;
@@ -46,15 +53,17 @@ export async function reloadAddons() {
 
 /** Reload everything from the active profile and redraw. */
 export async function refresh() {
-  const [profiles, lists, tags] = await Promise.all([api.profiles(), api.lists(), api.tags()]);
+  const [profiles, lists, tags, filters] = await Promise.all([api.profiles(), api.lists(), api.tags(), api.filters()]);
   const switched = profiles.active !== addonsProfile;
   state.profiles = profiles;
   state.lists = lists;
   state.tags = tags;
-  // A list or tag view whose list or tag is gone falls back to Today.
+  state.filters = filters;
+  // A list, tag or filter view whose list, tag or filter is gone falls back to Today.
   if (state.view.kind === "tasks") {
     const f = state.view.filter;
-    if ((f.kind === "list" && !lists.some((l) => l.id === f.id)) || (f.kind === "tag" && !tags.includes(f.tag))) {
+    if ((f.kind === "list" && !lists.some((l) => l.id === f.id)) || (f.kind === "tag" && !tags.includes(f.tag)) ||
+        (f.kind === "filter" && !filters.some((x) => x.id === f.id))) {
       state.view = { kind: "tasks", filter: { kind: "today" } };
     }
   }
@@ -211,7 +220,8 @@ function sidebar(): HTMLElement {
   const v = state.view;
   const isTasks = (kind: string, id?: string) =>
     v.kind === "tasks" && v.filter.kind === kind &&
-    (id === undefined || (v.filter.kind === "list" && v.filter.id === id) || (v.filter.kind === "tag" && v.filter.tag === id));
+    (id === undefined || ((v.filter.kind === "list" || v.filter.kind === "filter") && v.filter.id === id) ||
+      (v.filter.kind === "tag" && v.filter.tag === id));
   const nav = (label: string, active: boolean, onclick: () => void, extra?: Node) =>
     h("button", { class: `nav-item${active ? " active" : ""}`, onclick }, h("span", {}, label), extra ?? null);
 
@@ -274,6 +284,17 @@ function sidebar(): HTMLElement {
       } }, icon("plus")),
     ),
     h("nav", {}, ...state.lists.map((l) => nav(l.name, isTasks("list", l.id), () => go({ kind: "tasks", filter: { kind: "list", id: l.id } })))),
+    h("div", { class: "nav-heading" },
+      h("span", {}, "Filters"),
+      h("button", { class: "icon", title: "New filter", "aria-label": "New filter", onclick: async () => {
+        const f = await filterDialog();
+        if (f) {
+          state.view = { kind: "tasks", filter: { kind: "filter", id: f.id } };
+          await refresh();
+        }
+      } }, icon("plus")),
+    ),
+    h("nav", {}, ...state.filters.map((f) => nav(f.name, isTasks("filter", f.id), () => go({ kind: "tasks", filter: { kind: "filter", id: f.id } })))),
     state.tags.length ? h("div", { class: "nav-heading" }, h("span", {}, "Tags")) : null,
     h("nav", { class: "tags" }, ...state.tags.map((t) => nav(`#${t}`, isTasks("tag", t), () => go({ kind: "tasks", filter: { kind: "tag", tag: t } })))),
     addonViews().length ? h("div", { class: "nav-heading" }, h("span", {}, "Addons")) : null,

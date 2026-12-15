@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
-use tend_core::{EventInput, Profile, ProfileManager, Store, Task, TaskInput};
+use tend_core::{EventInput, Profile, ProfileManager, Store, Task, TaskFilter, TaskInput};
 
 pub struct Server {
     dir: PathBuf,
@@ -147,6 +147,15 @@ impl Server {
                     .map(|p| profile_json(p, &active))
                     .collect::<Vec<_>>()))
             }
+            "list_filters" => {
+                let (_, st) = self.profile(args)?;
+                Ok(json!(st
+                    .saved_filters()
+                    .map_err(s)?
+                    .iter()
+                    .map(|f| json!({ "id": f.id, "name": f.name, "filter": f.filter }))
+                    .collect::<Vec<_>>()))
+            }
             "list_lists" => {
                 let (_, st) = self.profile(args)?;
                 Ok(json!(st
@@ -175,16 +184,28 @@ impl Server {
             }
             "list_tasks" => {
                 let (_, st) = self.profile(args)?;
-                let include_completed = args.get("include_completed").and_then(Value::as_bool).unwrap_or(false);
-                let list = match Self::list_id(&st, args, false)? {
-                    Some(Some(id)) => Some(id),
-                    _ => None,
+                // A saved filter, narrowed by the other arguments.
+                let mut spec = match str_arg(args, "filter") {
+                    Some(name) => {
+                        let all = st.saved_filters().map_err(s)?;
+                        let found = all.iter().find(|f| f.id == name || f.name.eq_ignore_ascii_case(name.trim()));
+                        found.ok_or_else(|| format!("no saved filter named {name}"))?.filter.clone()
+                    }
+                    None => TaskFilter::default(),
                 };
-                let mut tasks = st.tasks(list.as_deref(), include_completed).map_err(s)?;
-                if let Some(tag) = str_arg(args, "tag") {
-                    let tag = tag.trim_start_matches('#').to_lowercase();
-                    tasks.retain(|t| t.tags.contains(&tag));
+                if args.get("include_completed").and_then(Value::as_bool).unwrap_or(false) {
+                    spec.include_completed = true;
                 }
+                if let Some(Some(id)) = Self::list_id(&st, args, false)? {
+                    spec.lists = vec![id];
+                }
+                if let Some(tag) = str_arg(args, "tag") {
+                    spec.tags = vec![tag.to_string()];
+                }
+                if let Some(sort) = str_arg(args, "sort") {
+                    spec.sort = serde_json::from_value(json!(sort)).map_err(|_| format!("unknown sort: {sort}"))?;
+                }
+                let mut tasks = st.filter_tasks(&spec).map_err(s)?;
                 if let Some(before) = str_arg(args, "due_before") {
                     tasks.retain(|t| t.due.as_deref().is_some_and(|d| d < before));
                 }
@@ -477,12 +498,14 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "list_tasks",
             "List tasks",
-            "List tasks, optionally filtered by list, tag or due date. Subtasks have parent_id set.",
+            "List tasks, optionally filtered by a saved filter, list, tag or due date. Subtasks have parent_id set.",
             json!({
+                "filter": { "type": "string", "description": "Name of a saved filter (see list_filters)" },
                 "list": { "type": "string" },
                 "tag": { "type": "string" },
                 "due_before": { "type": "string", "description": "Only tasks due before this date" },
-                "include_completed": { "type": "boolean" }
+                "include_completed": { "type": "boolean" },
+                "sort": { "type": "string", "enum": ["due", "priority", "deadline", "title", "created"] }
             }),
             &[],
             true,
@@ -498,6 +521,15 @@ pub fn definitions() -> Vec<Value> {
             false,
         ),
         tool("list_lists", "List task lists", "List the task lists in a profile.", json!({}), &[], true, false),
+        tool(
+            "list_filters",
+            "List saved filters",
+            "List the task filters saved in a profile (smart lists). Pass one's name to list_tasks as filter.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
         tool(
             "create_list",
             "Create list",
@@ -577,7 +609,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 15);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -599,6 +631,10 @@ mod tests {
         assert_eq!(t["due"], Value::Null);
         assert_eq!(t["priority"], "high");
         assert_eq!(ok(&srv, "list_tasks", json!({"tag": "#errands"})).as_array().unwrap().len(), 1);
+        assert_eq!(ok(&srv, "list_tasks", json!({"sort": "priority"})).as_array().unwrap().len(), 1);
+        assert_eq!(call(&srv, "list_tasks", json!({"sort": "random"}))["isError"], true);
+        assert_eq!(call(&srv, "list_tasks", json!({"filter": "Nope"}))["isError"], true);
+        assert_eq!(ok(&srv, "list_filters", json!({})), json!([]));
         assert_eq!(ok(&srv, "search", json!({"query": "errands"}))["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);
         assert_eq!(ok(&srv, "list_tasks", json!({})).as_array().unwrap().len(), 0);

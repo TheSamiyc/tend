@@ -11,7 +11,7 @@ pub struct SearchResults {
 }
 
 /// `%`, `_` and `\` match themselves.
-fn like(word: &str) -> String {
+pub(crate) fn like(word: &str) -> String {
     let mut s = String::from("%");
     for c in word.chars() {
         if matches!(c, '%' | '_' | '\\') {

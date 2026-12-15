@@ -1,9 +1,10 @@
-import { api, CalEvent, Task, taskToInput } from "./api";
+import { api, CalEvent, emptyQuery, Task, TaskQuery, TaskSort, taskToInput } from "./api";
 import {
   addDays, attempt, closeDialogOf, confirmDialog, dialog, field, formatDuration, friendlyDue, h, isOverdue, parseDuration,
   repeatLabel, repeatSelect, startOfDay, toast, ymd,
 } from "./dom";
-import { lists, refresh } from "./main";
+import { lists, refresh, savedFilters } from "./main";
+import { filterDialog, sortSelect } from "./filters";
 import { icon } from "./icons";
 import { editEvent } from "./calendar";
 
@@ -18,7 +19,17 @@ export type TaskFilter =
   | { kind: "all" }
   | { kind: "list"; id: string }
   | { kind: "tag"; tag: string }
+  | { kind: "filter"; id: string }
   | { kind: "search"; query: string };
+
+/** The sort chosen for a list, tag or All tasks, kept on this device. */
+const sortKey = (f: TaskFilter) =>
+  `tend.sort.${f.kind}${f.kind === "list" || f.kind === "filter" ? `:${f.id}` : f.kind === "tag" ? `:${f.tag}` : ""}`;
+
+function chosenSort(f: TaskFilter): TaskSort {
+  const v = localStorage.getItem(sortKey(f));
+  return v === "priority" || v === "deadline" || v === "title" || v === "created" ? v : "due";
+}
 
 const PRIORITIES = ["None", "Low", "Medium", "High"];
 
@@ -62,14 +73,23 @@ async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[];
     case "upcoming":
       return { title: "Upcoming", tasks: await api.tasksDueBetween(ymd(addDays(today, 1)), ymd(addDays(today, 15))) };
     case "all":
-      return { title: "All tasks", tasks: await api.tasks(null, showCompleted) };
     case "list":
-      return {
-        title: lists().find((l) => l.id === filter.id)?.name ?? "List",
-        tasks: await api.tasks(filter.id, showCompleted),
+    case "tag": {
+      const title = filter.kind === "all" ? "All tasks"
+        : filter.kind === "list" ? lists().find((l) => l.id === filter.id)?.name ?? "List" : `#${filter.tag}`;
+      const q: TaskQuery = {
+        ...emptyQuery(),
+        lists: filter.kind === "list" ? [filter.id] : [],
+        tags: filter.kind === "tag" ? [filter.tag] : [],
+        include_completed: filter.kind !== "tag" && showCompleted,
+        sort: chosenSort(filter),
       };
-    case "tag":
-      return { title: `#${filter.tag}`, tasks: await api.tasksWithTag(filter.tag) };
+      return { title, tasks: await api.filterTasks(q) };
+    }
+    case "filter": {
+      const f = savedFilters().find((x) => x.id === filter.id);
+      return { title: f?.name ?? "Filter", tasks: f ? await api.filterTasks(f.filter) : [] };
+    }
     case "search": {
       const r = await api.search(filter.query);
       return { title: `Search: ${filter.query}`, tasks: r.tasks, events: r.events };
@@ -211,6 +231,10 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
   } }, quick);
 
   const canShowDone = filter.kind === "all" || filter.kind === "list";
+  const sortable = filter.kind === "all" || filter.kind === "list" || filter.kind === "tag" || filter.kind === "filter";
+  const sortNow = filter.kind === "filter"
+    ? savedFilters().find((x) => x.id === filter.id)?.filter.sort ?? "due"
+    : chosenSort(filter);
   const header = h("header", { class: "view-header" },
     h("h1", {}, title),
     filter.kind === "list" ? h("div", { class: "header-actions" },
@@ -227,6 +251,28 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
         await refresh();
       } }, "Delete"),
     ) : null,
+    filter.kind === "filter" ? h("div", { class: "header-actions" },
+      h("button", { class: "ghost", onclick: async () => {
+        const f = savedFilters().find((x) => x.id === filter.id);
+        if (f && (await filterDialog(f))) await refresh();
+      } }, "Edit"),
+      h("button", { class: "ghost danger", onclick: async () => {
+        const id = filter.id;
+        if ((await attempt(() => api.filterDelete(id))) === undefined) return;
+        toast(`Deleted the filter "${title}". Its tasks are kept.`,
+          { label: "Undo", run: () => attempt(() => api.filterRestore(id)).then(refresh) });
+        await refresh();
+      } }, "Delete"),
+    ) : null,
+    sortable ? sortSelect(sortNow, async (sort) => {
+      if (filter.kind === "filter") {
+        const f = savedFilters().find((x) => x.id === filter.id);
+        if (f) await attempt(() => api.filterUpdate(f.id, f.name, { ...f.filter, sort }));
+      } else {
+        localStorage.setItem(sortKey(filter), sort);
+      }
+      await refresh();
+    }) : null,
     canShowDone ? h("label", { class: "check small" },
       h("input", { type: "checkbox", checked: showCompleted, onchange: async () => { showCompleted = !showCompleted; await refresh(); } }),
       h("span", {}, "Show completed")) : null,
@@ -236,7 +282,8 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
   const found = events ?? [];
   main.replaceChildren(
     header,
-    searching ? "" : form,
+    // A new task wouldn't necessarily match a search or filter, so they have no quick-add.
+    searching || filter.kind === "filter" ? "" : form,
     roots.length
       ? h("ul", { class: "task-list" }, ...roots.map((t) => taskRow(t, byParent.get(t.id) ?? [])))
       : h("p", { class: "empty" },

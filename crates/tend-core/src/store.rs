@@ -135,6 +135,18 @@ ALTER TABLE tasks ADD COLUMN deadline TEXT;
 ALTER TABLE tasks ADD COLUMN estimate INTEGER;
 CREATE INDEX events_series ON events(series_id) WHERE series_id IS NOT NULL;
 "#,
+    r#"
+-- Task filters saved by name. spec is a JSON TaskFilter.
+CREATE TABLE filters (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    spec TEXT NOT NULL DEFAULT '{}',
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+"#,
 ];
 
 impl Store {

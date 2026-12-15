@@ -53,6 +53,11 @@ One occurrence of a repeating event can be changed or cancelled on its own
 change the same row when they sync. `.ics` import uses the same rows for
 EXDATE and RECURRENCE-ID, and export writes them back out.
 
+Saved filters ("smart lists") are rows in `filters`: a name and `spec`, a
+JSON `TaskFilter` (lists, tags, minimum priority, due window, words,
+completed or not, sort). They sync like lists; `spec` merges as one field.
+The sort chosen for a list, a tag or All tasks is kept on the device only.
+
 `.ics` export names a zoned time by its IANA zone (`TZID=Asia/Tokyo`) without
 VTIMEZONE rules, which Google, Apple and Outlook calendars accept. A repeat
 rule's `UNTIL` is kept on the event's own wall clock inside tend, and written
@@ -185,7 +190,7 @@ the app shows the exact snippet for Claude Desktop's config. For Claude Code:
 claude mcp add tend -- "C:\Program Files\tend\tend.exe" --mcp
 ```
 
-Tools: `list_profiles`, `agenda`, `list_tasks`, `list_lists`, `create_list`,
+Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filter`, with a `sort`), `list_filters`, `list_lists`, `create_list`,
 `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
 `create_event`, `update_event`, `delete_event`, `search`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.

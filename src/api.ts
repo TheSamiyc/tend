@@ -81,6 +81,31 @@ export interface Task {
   estimate_minutes?: number | null;
 }
 
+export type DueFilter = "any" | "overdue" | "today" | "week" | "dated" | "undated";
+export type TaskSort = "due" | "priority" | "deadline" | "title" | "created";
+
+/** Which tasks to show and in what order. Empty parts match everything. */
+export interface TaskQuery {
+  /** List ids; "" is tasks in no list. */
+  lists: string[];
+  /** Any of these tags. */
+  tags: string[];
+  min_priority: number;
+  due: DueFilter;
+  text: string;
+  include_completed: boolean;
+  sort: TaskSort;
+}
+
+export const emptyQuery = (): TaskQuery =>
+  ({ lists: [], tags: [], min_priority: 0, due: "any", text: "", include_completed: false, sort: "due" });
+
+export interface SavedFilter {
+  id: string;
+  name: string;
+  filter: TaskQuery;
+}
+
 export interface TaskInput {
   title: string;
   notes?: string;
@@ -185,6 +210,12 @@ export const api = {
   search: (query: string) => invoke<{ tasks: Task[]; events: CalEvent[] }>("search", { query }),
   tasksToday: (until: string) => invoke<Task[]>("tasks_today", { until }),
   tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
+  filterTasks: (filter: TaskQuery) => invoke<Task[]>("filter_tasks", { filter }),
+  filters: () => invoke<SavedFilter[]>("filters"),
+  filterCreate: (name: string, filter: TaskQuery) => invoke<SavedFilter>("filter_create", { name, filter }),
+  filterUpdate: (id: string, name: string, filter: TaskQuery) => invoke<SavedFilter>("filter_update", { id, name, filter }),
+  filterDelete: (id: string) => invoke<void>("filter_delete", { id }),
+  filterRestore: (id: string) => invoke<void>("filter_restore", { id }),
   /** Due in the range, or with a start time in it. */
   tasksOnCalendar: (from: string, to: string) => invoke<Task[]>("tasks_on_calendar", { from, to }),
   tags: () => invoke<string[]>("tags"),

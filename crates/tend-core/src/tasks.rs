@@ -226,10 +226,24 @@ impl Store {
     }
 
     pub(crate) fn query_tasks(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Task>> {
-        let sql = format!(
-            "SELECT {TASK_COLS} FROM tasks WHERE deleted = 0 AND ({where_sql}) \
-             ORDER BY completed_at IS NOT NULL, due IS NULL, due, priority DESC, position, created_at"
-        );
+        self.query_tasks_ordered(
+            where_sql,
+            args,
+            "completed_at IS NOT NULL, due IS NULL, due, priority DESC, position, created_at",
+            usize::MAX,
+        )
+    }
+
+    pub(crate) fn query_tasks_ordered(
+        &self,
+        where_sql: &str,
+        args: &[&dyn rusqlite::ToSql],
+        order: &str,
+        limit: usize,
+    ) -> Result<Vec<Task>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let sql =
+            format!("SELECT {TASK_COLS} FROM tasks WHERE deleted = 0 AND ({where_sql}) ORDER BY {order} LIMIT {limit}");
         let mut st = self.conn.prepare(&sql)?;
         let mut tasks: Vec<Task> = st.query_map(args, task_from_row)?.collect::<rusqlite::Result<_>>()?;
         self.fill_tags(&mut tasks)?;

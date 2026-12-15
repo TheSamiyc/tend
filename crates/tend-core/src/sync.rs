@@ -941,6 +941,23 @@ mod tests {
     }
 
     #[test]
+    fn saved_filters_sync() {
+        let (_d, folder, key, a, b) = pair();
+        let spec = crate::TaskFilter { min_priority: 2, ..Default::default() };
+        let f = a.create_filter("Important", spec).unwrap();
+        round(&folder, &key, &a, &b);
+        assert_eq!(b.saved_filters().unwrap(), vec![f.clone()]);
+        b.update_filter(&f.id, "Important!", f.filter.clone()).unwrap();
+        a.delete_filter(&f.id).unwrap();
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            assert!(s.saved_filters().unwrap().is_empty(), "the delete and the rename both arrive");
+            s.restore_filter(&f.id).unwrap();
+            assert_eq!(s.filter(&f.id).unwrap().name, "Important!");
+        }
+    }
+
+    #[test]
     fn edits_to_different_fields_both_survive() {
         let (_d, folder, key, a, b) = pair();
         let id = task(&a, "Pay rent");

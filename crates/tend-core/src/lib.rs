@@ -7,6 +7,7 @@
 pub mod addons;
 pub mod error;
 pub mod events;
+pub mod filters;
 pub mod ics;
 mod merge;
 pub mod profiles;
@@ -31,6 +32,7 @@ pub fn time_format(dt: chrono::NaiveDateTime, date_only: bool) -> String {
 
 pub use error::{Error, Result};
 pub use events::{CancelledOccurrence, Event, EventInput, Occurrence};
+pub use filters::{DueFilter, SavedFilter, TaskFilter, TaskSort};
 pub use ics::ImportSummary;
 pub use profiles::{KeyStore, Profile, ProfileManager, SyncJob, SyncMode, SyncRemote};
 pub use reminders::{split_gap, Reminder, ReminderSettings};

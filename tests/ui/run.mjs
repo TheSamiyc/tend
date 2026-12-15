@@ -317,6 +317,43 @@ test("The agenda lists the next two weeks day by day", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("Filters can be saved, edited and deleted, and lists sorted", async () => {
+  const { page, errors } = await open();
+  // Sort All tasks by title: kept on this device.
+  await page.getByRole("button", { name: "All tasks" }).click();
+  await page.getByRole("heading", { name: "All tasks" }).waitFor();
+  await page.getByLabel("Sort by").selectOption("title");
+  await page.waitForFunction(() => document.querySelector(".task-list")?.textContent.indexOf("Answer email") === 0 ||
+    [...document.querySelectorAll(".task-list > li")][0]?.textContent.includes("Answer email"));
+  assert(await page.evaluate(() => localStorage.getItem("tend.sort.all")) === "title", "sort kept");
+
+  await page.getByRole("button", { name: "New filter" }).click();
+  await page.getByRole("heading", { name: "New filter" }).waitFor();
+  const dlg = page.locator("dialog[open]");
+  await dlg.getByLabel("Name").fill("Important");
+  await dlg.locator("select[name=min_priority]").selectOption({ label: "High only" });
+  await dlg.getByLabel("Tags (any of them)").fill("#Home, work");
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("heading", { name: "Important" }).waitFor();
+  const [create] = await calls(page, "filter_create");
+  assert(create.args.filter.min_priority === 3, "priority");
+  assert(JSON.stringify(create.args.filter.tags) === '["home","work"]', `tags: ${create.args.filter.tags}`);
+  assert(await page.getByText("Answer email").isVisible(), "matching task shown");
+  assert(!(await page.getByText("Water plants").isVisible()), "other task hidden");
+  assert(!(await page.getByLabel("Add a task").isVisible()), "no quick-add in a filter");
+
+  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Name").fill("Urgent");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("heading", { name: "Urgent" }).waitFor();
+  assert(await page.getByRole("button", { name: "Urgent" }).isVisible(), "sidebar renamed");
+
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByText('Deleted the filter "Urgent". Its tasks are kept.').waitFor();
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();
@@ -398,6 +435,9 @@ for (const scheme of ["light", "dark"]) {
     const problems = [];
     const check = async (where, sel) => problems.push(...(await axeProblems(page, sel)).map((p) => `${where}: ${p}`));
     await check("today");
+    await page.getByRole("button", { name: "All tasks" }).click();
+    await page.getByLabel("Sort by").waitFor();
+    await check("all tasks");
     await page.getByRole("button", { name: "Calendar" }).click();
     await page.getByRole("button", { name: "Month" }).waitFor();
     await check("month");
