@@ -34,6 +34,20 @@ saved whole or not at all. Deletes only mark rows deleted; `restore_task`,
 Dates are local wall-clock strings: `2026-12-14` or `2026-12-14T09:00`.
 Repeats use iCalendar RRULEs (`FREQ=WEEKLY;BYDAY=MO`).
 
+An event may name a time zone (`tz`, e.g. `America/New_York`). Its times are
+then wall-clock in that zone: a series repeats there, so it keeps its local
+time across that zone's daylight-saving changes, and `events_between`
+returns each occurrence in the device's own time. Without `tz`, times are
+the device's own, wherever it is.
+
+One occurrence of a repeating event can be changed or cancelled on its own
+(`edit_occurrence`, `cancel_occurrence`). It becomes a row of its own with
+`series_id`, `recurrence_id` (its original start, in the series' terms;
+`Occurrence.recurrence_id` gives it) and `cancelled`, and its id is
+`<series id>:<recurrence_id>`, so two devices changing the same occurrence
+change the same row when they sync. `.ics` import uses the same rows for
+EXDATE and RECURRENCE-ID.
+
 ## Run it
 
 You need [Rust](https://rustup.rs), [Node.js 22+](https://nodejs.org), and on

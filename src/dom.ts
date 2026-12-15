@@ -95,6 +95,22 @@ export function closeDialogOf(el: EventTarget | null) {
   (el as Element | null)?.closest("dialog")?.dispatchEvent(new Event(CLOSE_EVENT));
 }
 
+/**
+ * Ask which of a few options to use. Resolves with the chosen value, or null
+ * if cancelled. The first option is chosen to start with.
+ */
+export async function chooseDialog(
+  title: string, options: { value: string; label: string; hint?: string }[], confirmLabel: string,
+): Promise<string | null> {
+  const data = await dialog(title, [
+    h("fieldset", { class: "field" }, ...options.map((o, i) =>
+      h("label", { class: "radio" },
+        h("input", { type: "radio", name: "choice", value: o.value, checked: i === 0 }),
+        h("span", {}, o.label, o.hint ? h("small", {}, o.hint) : null)))),
+  ], confirmLabel);
+  return data ? String(data.get("choice")) : null;
+}
+
 /** Ask a yes/no question in the app's own dialog. */
 export async function confirmDialog(title: string, message: string, confirmLabel: string): Promise<boolean> {
   const data = await dialog(title, [h("p", {}, message)], confirmLabel);

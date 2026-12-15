@@ -180,6 +180,80 @@ test("Theme addons are off while the addons dialog is open", async () => {
   await page.waitForFunction(() => document.querySelector("style[data-addon]"));
 });
 
+async function openStandup(page) {
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  await page.locator(".cal-item", { hasText: "Standup" }).first().click();
+  await page.getByRole("heading", { name: "Edit event" }).waitFor();
+}
+
+test("Changing one occurrence of a repeating event leaves the rest", async () => {
+  const { page } = await open();
+  await openStandup(page);
+  await page.getByLabel("Start time").fill("10:00");
+  await page.getByLabel("End time").fill("10:30");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("heading", { name: "Change which events?" }).waitFor();
+  await page.getByRole("button", { name: "Save" }).click();
+  const [c] = await calls(page, "event_edit_occurrence");
+  assert(c, "event_edit_occurrence was not called");
+  const today = await page.evaluate(() => { const d = new Date(); const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; });
+  assert(c.args.seriesId === "e1" && c.args.start === `${today}T09:00`, JSON.stringify(c.args));
+  assert(c.args.input.start === `${today}T10:00` && c.args.input.rrule === null, JSON.stringify(c.args.input));
+  assert((await calls(page, "event_update")).length === 0, "the series must not change");
+});
+
+test("Changing every event in a series moves its start, not its first day", async () => {
+  const { page } = await open();
+  await openStandup(page);
+  await page.getByLabel("Start time").fill("10:00");
+  await page.getByLabel("End time").fill("11:00");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByLabel("Every event in the series").check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_update"));
+  const [c] = await calls(page, "event_update");
+  const weekAgo = await page.evaluate(() => { const d = new Date(Date.now() - 7 * 86400000); const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; });
+  assert(c.args.input.start === `${weekAgo}T10:00` && c.args.input.end === `${weekAgo}T11:00`, JSON.stringify(c.args.input));
+  assert(c.args.input.rrule === "FREQ=WEEKLY", "still repeats");
+});
+
+test("Deleting one occurrence can be undone", async () => {
+  const { page } = await open();
+  await openStandup(page);
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("heading", { name: 'Delete "Standup"?' }).waitFor();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_cancel_occurrence"));
+  assert((await calls(page, "event_delete")).length === 0, "the series must not be deleted");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_undo_cancel_occurrence"));
+  const [u] = await calls(page, "event_undo_cancel_occurrence");
+  assert(u.args.cancelled.created === true, JSON.stringify(u.args));
+});
+
+test("An event can keep its own time zone", async () => {
+  const { page } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("Title").fill("Call with NYC");
+  await page.getByLabel("Time zone").fill("Mars/Base");
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByText("isn't a time zone tend knows").waitFor();
+  assert((await calls(page, "event_create")).length === 0, "a bad zone must not be saved");
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("Title").fill("Call with NYC");
+  await page.getByLabel("Time zone").fill("America/New_York");
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_create"));
+  const [c] = await calls(page, "event_create");
+  assert(c.args.input.tz === "America/New_York", JSON.stringify(c.args.input));
+  // All-day events have no zone, and the field hides.
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("All day").check();
+  assert(!(await page.getByLabel("Time zone").isVisible()), "time zone field should hide for all-day events");
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     const { page, errors } = await open([], { colorScheme: scheme, viewport: { width: 1200, height: 760 } });

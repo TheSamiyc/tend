@@ -92,6 +92,7 @@
 /* ===== 2. Base and components ===== */
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body {
   font: var(--text-base)/1.45 var(--font); background: var(--bg); color: var(--text);

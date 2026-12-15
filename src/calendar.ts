@@ -1,6 +1,7 @@
-import { api, CalEvent, Occurrence, Task } from "./api";
+import { api, Occurrence, Task } from "./api";
 import {
-  addDays, attempt, closeDialogOf, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek, toast, ymd,
+  addDays, attempt, chooseDialog, closeDialogOf, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek,
+  toast, ymd, ymdhm,
 } from "./dom";
 import { refresh } from "./main";
 import { icon } from "./icons";
@@ -49,17 +50,62 @@ function onDay(o: Occurrence, day: Date): boolean {
 const timeLabel = (s: string) =>
   parseLocal(s).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-export async function editEvent(ev: CalEvent | null, day?: Date, hour?: number) {
+/** The device's own time zone, e.g. America/Bogota. */
+const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** Every time zone the system knows, for the time zone field. */
+function zoneList(): HTMLDataListElement {
+  const zones: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? [];
+  return h("datalist", { id: "tz-list" }, ...zones.map((z) => h("option", { value: z })));
+}
+
+function isZone(z: string): boolean {
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: z });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const ms = (s: string) => parseLocal(s).getTime();
+const shift = (s: string, by: number, allDay: boolean) => {
+  const d = new Date(ms(s) + by);
+  return allDay ? ymd(d) : ymdhm(d);
+};
+
+/**
+ * Add an event, or change the one behind an occurrence. For a repeating
+ * event, the times shown are this occurrence's, and saving or deleting asks
+ * whether it is for this occurrence only or the whole series.
+ */
+export async function editEvent(occ: Occurrence | null, day?: Date, hour?: number) {
+  const ev = occ?.event ?? null;
+  const own = !!ev?.series_id; // one occurrence, already changed on its own
+  const inSeries = !!(ev?.rrule && occ?.recurrence_id); // an occurrence of a series
+  // Times in the event's own zone: the occurrence's original start for a series.
+  const seriesLen = ev && ev.end ? ms(ev.end) - ms(ev.start) : null;
+  const evStart = inSeries ? occ!.recurrence_id! : ev?.start;
+  const evEnd = inSeries ? (seriesLen === null ? null : shift(evStart!, seriesLen, ev!.all_day)) : ev?.end;
+
   const allDay = ev?.all_day ?? hour === undefined;
-  const startDt = ev ? parseLocal(ev.start) : new Date((day ?? cursor).getFullYear(), (day ?? cursor).getMonth(), (day ?? cursor).getDate(), hour ?? 9);
-  let endDt = ev?.end ? parseLocal(ev.end) : new Date(startDt.getTime() + (allDay ? 86400000 : 3600000));
+  const base = day ?? cursor;
+  const startDt = evStart ? parseLocal(evStart) : new Date(base.getFullYear(), base.getMonth(), base.getDate(), hour ?? 9);
+  let endDt = evEnd ? parseLocal(evEnd) : new Date(startDt.getTime() + (allDay ? 86400000 : 3600000));
   if (allDay) endDt = addDays(endDt, -1); // show the inclusive last day
   const hm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 
   const allDayBox = h("input", { type: "checkbox", name: "all_day", checked: allDay });
-  const startTime = h("input", { name: "start_time", type: "time", value: hm(startDt) });
-  const endTime = h("input", { name: "end_time", type: "time", value: hm(endDt) });
-  const syncTimes = () => { startTime.disabled = endTime.disabled = allDayBox.checked; };
+  const startTime = h("input", { name: "start_time", type: "time", value: hm(startDt), "aria-label": "Start time" });
+  const endTime = h("input", { name: "end_time", type: "time", value: hm(endDt), "aria-label": "End time" });
+  const tz = h("input", {
+    name: "tz", list: "tz-list", value: ev?.tz ?? "", placeholder: `Device time (${HERE})`, autocomplete: "off",
+  });
+  const tzField = field("Time zone", tz);
+  const syncTimes = () => {
+    startTime.disabled = endTime.disabled = allDayBox.checked;
+    tzField.hidden = allDayBox.checked;
+  };
   allDayBox.addEventListener("change", syncTimes);
   syncTimes();
 
@@ -68,9 +114,12 @@ export async function editEvent(ev: CalEvent | null, day?: Date, hour?: number) 
     ? h("button", { type: "button", class: "danger", onclick: (e: Event) => {
         removed = true;
         closeDialogOf(e.currentTarget);
-      } }, ev.rrule ? "Delete series" : "Delete")
+      } }, "Delete")
     : undefined;
 
+  const where = ev?.tz && ev.tz !== HERE && occ && !ev.all_day
+    ? h("p", { class: "hint" }, `In your time: ${timeLabel(occ.start)} – ${timeLabel(occ.end)}`)
+    : null;
   const data = await dialog(ev ? "Edit event" : "New event", [
     field("Title", h("input", { name: "title", required: true, value: ev?.title ?? "" })),
     h("label", { class: "check" }, allDayBox, h("span", {}, "All day")),
@@ -78,20 +127,23 @@ export async function editEvent(ev: CalEvent | null, day?: Date, hour?: number) 
       field("Starts", h("input", { name: "start_date", type: "date", required: true, value: ymd(startDt) })), field("", startTime)),
     h("div", { class: "row" },
       field("Ends", h("input", { name: "end_date", type: "date", required: true, value: ymd(endDt) })), field("", endTime)),
-    field("Repeat", repeatSelect("rrule", ev?.rrule ?? null)),
+    tzField, zoneList(), where,
+    own ? h("p", { class: "hint" }, "This occurrence was changed on its own, so it doesn't repeat.")
+      : field("Repeat", repeatSelect("rrule", ev?.rrule ?? null)),
     field("Location", h("input", { name: "location", value: ev?.location ?? "" })),
     field("Notes", h("textarea", { name: "notes", rows: 3 }, ev?.notes ?? "")),
-  ], ev ? "Save" : "Add", del);
+  ].filter((n): n is HTMLElement => n !== null), ev ? "Save" : "Add", del);
 
-  if (removed && ev) {
-    if ((await attempt(() => api.eventDelete(ev.id))) === undefined) return;
-    toast(`Deleted "${ev.title}".`, { label: "Undo", run: () => attempt(() => api.eventRestore(ev.id)).then(refresh) });
-    return refresh();
-  }
+  if (removed && ev) return deleteEvent(occ!, inSeries);
   if (!data) return;
   const isAllDay = data.get("all_day") === "on";
   const sd = String(data.get("start_date"));
   const ed = String(data.get("end_date"));
+  const zone = isAllDay ? "" : String(data.get("tz") ?? "").trim();
+  if (zone && !isZone(zone)) {
+    toast(`"${zone}" isn't a time zone tend knows. Pick one from the list, or leave it empty.`);
+    return;
+  }
   const input = {
     title: String(data.get("title")),
     notes: String(data.get("notes") ?? ""),
@@ -99,17 +151,60 @@ export async function editEvent(ev: CalEvent | null, day?: Date, hour?: number) 
     all_day: isAllDay,
     start: isAllDay ? sd : `${sd}T${startTime.value || "09:00"}`,
     end: isAllDay ? ymd(addDays(parseLocal(ed), 1)) : `${ed}T${endTime.value || "10:00"}`,
-    rrule: String(data.get("rrule") ?? "") || null,
+    rrule: own ? null : String(data.get("rrule") ?? "") || null,
+    tz: zone || null,
   };
-  const ok = await attempt(() => (ev ? api.eventUpdate(ev.id, input) : api.eventCreate(input)));
-  if (ok) await refresh();
+  let save: () => Promise<unknown>;
+  if (!ev) {
+    save = () => api.eventCreate(input);
+  } else if (inSeries) {
+    const which = await chooseDialog("Change which events?", [
+      { value: "one", label: "Only this event" },
+      { value: "all", label: "Every event in the series", hint: "Moves them by as much as this one moved." },
+    ], "Save");
+    if (!which) return;
+    if (which === "one") {
+      save = () => api.eventEditOccurrence(ev.id, occ!.recurrence_id!, { ...input, rrule: null });
+    } else {
+      // Shift the series' own start by as much as this occurrence moved,
+      // so earlier occurrences stay where they are.
+      const moved = ms(input.start) - ms(evStart!);
+      const len = ms(input.end) - ms(input.start);
+      const start = shift(ev.start, moved, isAllDay);
+      save = () => api.eventUpdate(ev.id, { ...input, start, end: shift(start, len, isAllDay) });
+    }
+  } else {
+    save = () => api.eventUpdate(ev.id, input);
+  }
+  if ((await attempt(save)) !== undefined) await refresh();
+}
+
+async function deleteEvent(occ: Occurrence, inSeries: boolean) {
+  const ev = occ.event;
+  if (inSeries) {
+    const which = await chooseDialog(`Delete "${ev.title}"?`, [
+      { value: "one", label: "Only this event" },
+      { value: "all", label: "Every event in the series" },
+    ], "Delete");
+    if (!which) return;
+    if (which === "one") {
+      const c = await attempt(() => api.eventCancelOccurrence(ev.id, occ.recurrence_id!));
+      if (!c) return;
+      toast(`Deleted "${ev.title}" on ${parseLocal(occ.start).toLocaleDateString()}.`,
+        { label: "Undo", run: () => attempt(() => api.eventUndoCancelOccurrence(c)).then(refresh) });
+      return refresh();
+    }
+  }
+  if ((await attempt(() => api.eventDelete(ev.id))) === undefined) return;
+  toast(`Deleted "${ev.title}".`, { label: "Undo", run: () => attempt(() => api.eventRestore(ev.id)).then(refresh) });
+  return refresh();
 }
 
 function chip(o: Occurrence): HTMLElement {
   return h("button", {
     class: `cal-item${o.event.all_day ? " all-day" : ""}`,
-    title: o.event.title,
-    onclick: (e: Event) => { e.stopPropagation(); editEvent(o.event); },
+    title: o.event.tz && !o.event.all_day ? `${o.event.title} (${o.event.tz})` : o.event.title,
+    onclick: (e: Event) => { e.stopPropagation(); editEvent(o); },
   }, o.event.all_day ? "" : h("time", {}, timeLabel(o.start)), o.event.title);
 }
 
