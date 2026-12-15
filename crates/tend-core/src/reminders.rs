@@ -269,6 +269,27 @@ impl Store {
             }
         }
 
+        // Habits with a reminder time, on days they are due and not met yet.
+        let mut day = since.date();
+        while day <= now.date() {
+            for (h, time) in self.habits_to_remind(day)? {
+                let at = day.and_time(time);
+                if at > since && at <= now {
+                    let date = format(day.and_time(NaiveTime::MIN), true);
+                    out.push(Reminder {
+                        key: format!("habit:{}:{date}", h.id),
+                        title: h.name,
+                        body: "Not done yet today".into(),
+                        at: format(at, false),
+                        kind: "habit".into(),
+                        item_id: h.id,
+                        item_when: date,
+                    });
+                }
+            }
+            day += Duration::days(1);
+        }
+
         // Snoozed reminders, at the time they were put off to. Their key
         // carries that time, so snoozing twice reminds twice.
         let mut st = self.conn.prepare_cached(
@@ -459,6 +480,28 @@ mod tests {
         assert_eq!(snooze_time("3h", t("2026-12-14T09:00"), &cfg), Some(t("2026-12-14T12:00")));
         assert_eq!(snooze_time("tomorrow", now, &cfg), Some(t("2026-12-15T08:30")));
         assert_eq!(snooze_time("forever", now, &cfg), None);
+    }
+
+    #[test]
+    fn habits_remind_on_due_days_until_done() {
+        let s = Store::open_in_memory().unwrap();
+        let cfg = ReminderSettings::default();
+        let today = crate::time::today();
+        let h = s
+            .create_habit(crate::HabitInput {
+                name: "Stretch".into(),
+                remind_at: Some("20:00".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        s.create_habit(crate::HabitInput { name: "Quiet".into(), ..Default::default() }).unwrap();
+        let start = today.and_time(NaiveTime::MIN);
+        let got = s.reminders_between(&cfg, start, start + Duration::days(2)).unwrap();
+        assert_eq!(got.len(), 2, "today and tomorrow");
+        assert_eq!((got[0].kind.as_str(), got[0].title.as_str()), ("habit", "Stretch"));
+        assert!(got[0].at.ends_with("T20:00"));
+        s.log_habit(&h.id, &format(start, true), Some(1.0)).unwrap();
+        assert_eq!(s.reminders_between(&cfg, start, start + Duration::days(2)).unwrap().len(), 1, "done today");
     }
 
     #[test]
