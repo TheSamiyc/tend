@@ -18,6 +18,7 @@ pub mod search;
 pub mod store;
 pub mod sync;
 pub mod tasks;
+pub mod templates;
 mod time;
 
 /// Parse a stored date or date-time (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`).
@@ -42,3 +43,4 @@ pub use search::SearchResults;
 pub use store::Store;
 pub use sync::{SyncConflict, SyncDevice, SyncReport, SyncRun};
 pub use tasks::{List, Task, TaskInput};
+pub use templates::{Template, TemplateSpec};

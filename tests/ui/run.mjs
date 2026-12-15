@@ -385,6 +385,35 @@ test("Several tasks can be chosen and changed at once", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("A task can be saved as a template and added again", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Templates" }).click();
+  await page.getByText("No templates yet.", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Water plants" }).click();
+  await page.getByRole("button", { name: "Make template" }).click();
+  await page.getByRole("heading", { name: "Make a template" }).waitFor();
+  await page.getByLabel("Template name").fill("Plants");
+  await page.getByRole("button", { name: "Save template" }).click();
+  await page.getByText('Saved the template "Plants".').waitFor();
+  const [made] = await calls(page, "template_from_task");
+  assert(made.args.taskId === "t1" && made.args.name === "Plants", JSON.stringify(made.args));
+  assert(!(await calls(page, "task_update")).length, "saving a template doesn't change the task");
+
+  await page.getByRole("button", { name: "Templates" }).click();
+  await page.getByText("Water plants + 1 subtask", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByText('Added "Water plants".').waitFor();
+  const [use] = await calls(page, "template_use");
+  assert(use.args.id === "tpl1" && use.args.listId === null, JSON.stringify(use.args));
+
+  await page.getByRole("button", { name: "Templates" }).click();
+  await page.getByRole("button", { name: "Delete the template Plants" }).click();
+  await page.getByText('Deleted the template "Plants".').waitFor();
+  assert(await page.locator(".template-row").count() === 0, "row removed");
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();

@@ -121,6 +121,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   });
   const notes = h("textarea", { name: "notes", rows: 4 }, t.notes);
   let removed = false;
+  let asTemplate = false;
   const del = task
     ? h("button", { type: "button", class: "danger", onclick: (e: Event) => {
         removed = true;
@@ -135,7 +136,14 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
     h("div", { class: "row" }, field("Repeat", repeatSelect("rrule", t.rrule)), field("Priority", priority)),
     h("div", { class: "row" }, field("List", list), field("Tags", tags)),
     field("Notes", notes),
-  ], task ? "Save" : "Add", del);
+  ], task ? "Save" : "Add", del && task && !task.parent_id
+    ? h("span", { class: "row" }, del, h("button", { type: "button", class: "ghost", onclick: (e: Event) => {
+        asTemplate = true;
+        closeDialogOf(e.currentTarget);
+      } }, "Make template"))
+    : del);
+
+  if (asTemplate && task) return saveAsTemplate(task);
 
   if (removed && task) {
     if ((await attempt(() => api.taskDelete(task.id))) === undefined) return;
@@ -211,6 +219,48 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
     ),
     children.length ? h("ul", { class: "subtasks" }, ...children.map((c) => taskRow(c, []))) : null,
   );
+}
+
+async function saveAsTemplate(task: Task) {
+  const data = await dialog("Make a template", [
+    h("p", { class: "hint" },
+      "The task, its open subtasks, tags, priority, estimate and repeat are kept. A due date is kept as so many days after the day the template is used."),
+    field("Template name", h("input", { name: "name", required: true, value: task.title })),
+  ], "Save template");
+  if (!data) return;
+  const t = await attempt(() => api.templateFromTask(task.id, String(data.get("name"))));
+  if (t) toast(`Saved the template "${t.name}".`);
+}
+
+/** Add a task from a template, to `listId`. */
+async function templatesDialog(listId: string | null) {
+  const all = await attempt(() => api.templates());
+  if (!all) return;
+  let chosen: string | null = null;
+  const rows = all.map((t) => h("li", { class: "template-row" },
+    h("span", { class: "template-name" }, t.name,
+      h("small", { class: "hint" }, t.spec.subtasks.length
+        ? ` · ${t.spec.title} + ${t.spec.subtasks.length} subtask${t.spec.subtasks.length === 1 ? "" : "s"}`
+        : ` · ${t.spec.title}`)),
+    h("button", { type: "button", class: "ghost", onclick: (e: Event) => { chosen = t.id; closeDialogOf(e.currentTarget); } }, "Add"),
+    h("button", { type: "button", class: "ghost danger", "aria-label": `Delete the template ${t.name}`, onclick: async (e: Event) => {
+      const row = (e.currentTarget as HTMLElement).closest("li");
+      if ((await attempt(() => api.templateDelete(t.id))) === undefined) return;
+      row?.remove();
+      toast(`Deleted the template "${t.name}".`, { label: "Undo", run: () => attempt(() => api.templateRestore(t.id)) });
+    } }, "Delete")));
+  await dialog("Add from a template", [
+    all.length
+      ? h("ul", { class: "plain templates" }, ...rows)
+      : h("p", { class: "hint" }, "No templates yet. Open a task and choose Make template."),
+  ], "Close");
+  if (!chosen) return;
+  const id = chosen;
+  const made = await attempt(() => api.templateUse(id, listId));
+  if (made) {
+    toast(`Added "${made.title}".`);
+    await refresh();
+  }
 }
 
 /** The bar of actions for the chosen tasks. */
@@ -315,7 +365,8 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
       refocusQuickAdd = true;
       await refresh();
     }
-  } }, quick);
+  } }, quick,
+    h("button", { type: "button", class: "ghost", onclick: () => templatesDialog(filter.kind === "list" ? filter.id : null) }, "Templates"));
 
   const canShowDone = filter.kind === "all" || filter.kind === "list";
   const sortable = filter.kind === "all" || filter.kind === "list" || filter.kind === "tag" || filter.kind === "filter";

@@ -115,6 +115,25 @@ export interface BulkTaskChange {
   remove_tags?: string[];
 }
 
+export interface TemplateSpec {
+  title: string;
+  notes: string;
+  priority: number;
+  tags: string[];
+  rrule: string | null;
+  estimate_minutes: number | null;
+  /** Due this many days after the day it's used. */
+  due_in_days: number | null;
+  due_time: string | null;
+  subtasks: string[];
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  spec: TemplateSpec;
+}
+
 export interface TaskInput {
   title: string;
   notes?: string;
@@ -223,6 +242,11 @@ export const api = {
   tasksBulkComplete: (ids: string[]) => invoke<Task[]>("tasks_bulk_complete", { ids }),
   tasksBulkDelete: (ids: string[]) => invoke<void>("tasks_bulk_delete", { ids }),
   tasksBulkRestore: (ids: string[]) => invoke<Task[]>("tasks_bulk_restore", { ids }),
+  templates: () => invoke<Template[]>("templates"),
+  templateFromTask: (taskId: string, name: string) => invoke<Template>("template_from_task", { taskId, name }),
+  templateUse: (id: string, listId: string | null) => invoke<Task>("template_use", { id, listId }),
+  templateDelete: (id: string) => invoke<void>("template_delete", { id }),
+  templateRestore: (id: string) => invoke<void>("template_restore", { id }),
   filterTasks: (filter: TaskQuery) => invoke<Task[]>("filter_tasks", { filter }),
   filters: () => invoke<SavedFilter[]>("filters"),
   filterCreate: (name: string, filter: TaskQuery) => invoke<SavedFilter>("filter_create", { name, filter }),

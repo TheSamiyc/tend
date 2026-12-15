@@ -57,6 +57,9 @@ Saved filters ("smart lists") are rows in `filters`: a name and `spec`, a
 JSON `TaskFilter` (lists, tags, minimum priority, due window, words,
 completed or not, sort). They sync like lists; `spec` merges as one field.
 The sort chosen for a list, a tag or All tasks is kept on the device only.
+Task templates are rows in `templates` (a name and a JSON `TemplateSpec`:
+the task, its subtask titles, and a due date as days after the day it is
+used); they sync the same way.
 
 `.ics` export names a zoned time by its IANA zone (`TZID=Asia/Tokyo`) without
 VTIMEZONE rules, which Google, Apple and Outlook calendars accept. A repeat
@@ -190,7 +193,7 @@ the app shows the exact snippet for Claude Desktop's config. For Claude Code:
 claude mcp add tend -- "C:\Program Files\tend\tend.exe" --mcp
 ```
 
-Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filter`, with a `sort`), `list_filters`, `list_lists`, `create_list`,
+Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filter`, with a `sort`), `list_filters`, `list_templates`, `use_template`, `list_lists`, `create_list`,
 `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
 `create_event`, `update_event`, `delete_event`, `search`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.

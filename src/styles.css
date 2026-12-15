@@ -252,6 +252,8 @@ main {
 .header-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
 
 /* -- Tasks -- */
+.quick-form { display: flex; gap: var(--space-2); align-items: stretch; }
+.quick-form .quick-add { flex: 1; min-width: 0; }
 .quick-add { min-height: 44px; font-size: var(--text-lg); border-color: var(--line); }
 .quick-add:hover { border-color: var(--line-strong); }
 .task-list, .subtasks { list-style: none; margin: 0; padding: 0; }
@@ -328,6 +330,8 @@ main {
   padding: var(--space-2) var(--space-3); margin-top: var(--space-4); background: var(--panel);
   border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm);
 }
+.template-row { display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
+.template-name { flex: 1; min-width: 0; }
 .bulk-count { font-weight: 600; font-size: var(--text-sm); }
 .agenda { overflow: auto; display: grid; gap: var(--space-5); align-content: start; max-width: 720px; }
 .agenda-day h2 { font-size: var(--text-sm); font-weight: 600; margin: 0 0 var(--space-2); color: var(--muted); }

@@ -18,6 +18,7 @@
       rrule: null, completed_at: null, tags: [], created_at: "x",
     }],
     filters: [],
+    templates: [],
   };
   const handlers = {
     profiles: () => db.profiles,
@@ -43,6 +44,15 @@
       return filter.sort === "title" ? [...out].sort((a, b) => a.title.localeCompare(b.title)) : out;
     },
     filters: () => db.filters,
+    templates: () => db.templates,
+    template_from_task: ({ taskId, name }) => {
+      const t = db.tasks.find((x) => x.id === taskId);
+      const tpl = { id: `tpl${db.templates.length + 1}`, name, spec: { title: t.title, notes: "", priority: t.priority, tags: [], rrule: null, estimate_minutes: null, due_in_days: 0, due_time: null, subtasks: ["Step one"] } };
+      db.templates.push(tpl);
+      return tpl;
+    },
+    template_use: ({ id }) => ({ ...db.tasks[0], id: "made", title: db.templates.find((t) => t.id === id).spec.title }),
+    template_delete: ({ id }) => { db.templates = db.templates.filter((t) => t.id !== id); return null; },
     tasks_bulk_update: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
     tasks_bulk_complete: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
     tasks_bulk_delete: () => null,

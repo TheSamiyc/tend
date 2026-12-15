@@ -941,12 +941,15 @@ mod tests {
     }
 
     #[test]
-    fn saved_filters_sync() {
+    fn saved_filters_and_templates_sync() {
         let (_d, folder, key, a, b) = pair();
         let spec = crate::TaskFilter { min_priority: 2, ..Default::default() };
         let f = a.create_filter("Important", spec).unwrap();
+        let tpl = crate::TemplateSpec { title: "Pack".into(), subtasks: vec!["Passport".into()], ..Default::default() };
+        let tpl = b.create_template("Packing", tpl).unwrap();
         round(&folder, &key, &a, &b);
         assert_eq!(b.saved_filters().unwrap(), vec![f.clone()]);
+        assert_eq!(a.templates().unwrap(), vec![tpl], "templates sync too");
         b.update_filter(&f.id, "Important!", f.filter.clone()).unwrap();
         a.delete_filter(&f.id).unwrap();
         round(&folder, &key, &a, &b);

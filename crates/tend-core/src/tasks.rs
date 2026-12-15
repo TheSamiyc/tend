@@ -87,7 +87,7 @@ fn empty_to_none(v: Option<String>) -> Option<String> {
 }
 
 impl TaskInput {
-    fn clean(mut self) -> Result<Self> {
+    pub(crate) fn clean(mut self) -> Result<Self> {
         self.title = self.title.trim().to_string();
         if self.title.is_empty() {
             return Err(Error::Invalid("task title is empty".into()));

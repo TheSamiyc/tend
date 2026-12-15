@@ -212,6 +212,28 @@ impl Server {
                 let lists = st.lists().map_err(s)?;
                 Ok(json!(tasks.iter().map(|t| task_json(t, &lists)).collect::<Vec<_>>()))
             }
+            "list_templates" => {
+                let (_, st) = self.profile(args)?;
+                Ok(json!(st
+                    .templates()
+                    .map_err(s)?
+                    .iter()
+                    .map(|t| json!({ "id": t.id, "name": t.name, "task": t.spec }))
+                    .collect::<Vec<_>>()))
+            }
+            "use_template" => {
+                let (_, st) = self.profile(args)?;
+                let want = req(args, "template")?;
+                let all = st.templates().map_err(s)?;
+                let tpl = all
+                    .iter()
+                    .find(|t| t.id == want || t.name.eq_ignore_ascii_case(want.trim()))
+                    .ok_or_else(|| format!("no template named {want}"))?;
+                let list_id = Self::list_id(&st, args, true)?.flatten();
+                let t = st.use_template(&tpl.id, list_id).map_err(s)?;
+                let lists = st.lists().map_err(s)?;
+                Ok(task_json(&t, &lists))
+            }
             "create_task" => {
                 let (_, st) = self.profile(args)?;
                 let list_id = Self::list_id(&st, args, true)?.flatten();
@@ -541,6 +563,27 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool("create_task", "Create task", "Add a task.", create_task, &["title"], false, false),
         tool(
+            "list_templates",
+            "List task templates",
+            "List the task templates saved in a profile (a task with subtasks to add again and again).",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "use_template",
+            "Add a task from a template",
+            "Add a template's task and its subtasks, due relative to today.",
+            json!({
+                "template": { "type": "string", "description": "The template's name or id" },
+                "list": { "type": "string", "description": "List to add it to (made if missing)" }
+            }),
+            &["template"],
+            false,
+            false,
+        ),
+        tool(
             "update_task",
             "Update task",
             "Change a task. Only the fields given change; null clears a field.",
@@ -609,7 +652,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 17);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -635,6 +678,8 @@ mod tests {
         assert_eq!(call(&srv, "list_tasks", json!({"sort": "random"}))["isError"], true);
         assert_eq!(call(&srv, "list_tasks", json!({"filter": "Nope"}))["isError"], true);
         assert_eq!(ok(&srv, "list_filters", json!({})), json!([]));
+        assert_eq!(ok(&srv, "list_templates", json!({})), json!([]));
+        assert_eq!(call(&srv, "use_template", json!({"template": "Packing"}))["isError"], true);
         assert_eq!(ok(&srv, "search", json!({"query": "errands"}))["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);
         assert_eq!(ok(&srv, "list_tasks", json!({})).as_array().unwrap().len(), 0);

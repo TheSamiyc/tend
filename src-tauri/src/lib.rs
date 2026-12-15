@@ -23,7 +23,7 @@ use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tend_core::{
     BulkTaskChange, CancelledOccurrence, Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager,
-    SavedFilter, Store, SyncMode, Task, TaskFilter, TaskInput,
+    SavedFilter, Store, SyncMode, Task, TaskFilter, TaskInput, Template,
 };
 
 type Res<T> = Result<T, tend_core::Error>;
@@ -168,6 +168,31 @@ fn tasks_bulk_delete(state: State<AppState>, ids: Vec<String>) -> Res<()> {
 #[tauri::command]
 fn tasks_bulk_restore(state: State<AppState>, ids: Vec<String>) -> Res<Vec<Task>> {
     write(&state, |s| s.bulk_restore_tasks(&ids))
+}
+
+#[tauri::command]
+fn templates(state: State<AppState>) -> Res<Vec<Template>> {
+    state.store.lock().unwrap().templates()
+}
+
+#[tauri::command]
+fn template_from_task(state: State<AppState>, task_id: String, name: String) -> Res<Template> {
+    write(&state, |s| s.template_from_task(&task_id, &name))
+}
+
+#[tauri::command]
+fn template_use(state: State<AppState>, id: String, list_id: Option<String>) -> Res<Task> {
+    write(&state, |s| s.use_template(&id, list_id))
+}
+
+#[tauri::command]
+fn template_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_template(&id))
+}
+
+#[tauri::command]
+fn template_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_template(&id))
 }
 
 #[tauri::command]
@@ -635,6 +660,11 @@ pub fn run() {
             tasks_due_between,
             tasks_on_calendar,
             filter_tasks,
+            templates,
+            template_from_task,
+            template_use,
+            template_delete,
+            template_restore,
             tasks_bulk_update,
             tasks_bulk_complete,
             tasks_bulk_delete,
