@@ -2,6 +2,10 @@
 //! the same logic can be reused by the MCP server and by tests.
 
 mod addons;
+#[cfg(target_os = "android")]
+mod android_alarms;
+#[cfg(target_os = "android")]
+mod android_sync;
 mod keys;
 mod reminders;
 mod settings;
@@ -214,34 +218,84 @@ fn import_ics(state: State<AppState>, text: String) -> Res<ImportSummary> {
 
 // ---- sync ----
 
+/// Run blocking sync work off the main thread (on Android it waits for the
+/// system's folder access, which needs the main thread free).
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| tend_core::Error::Invalid(e.to_string()))?
+}
+
 #[tauri::command]
-fn sync_enable(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    id: String,
-    parent: String,
-    password: String,
-) -> Res<Profile> {
-    let p = state.profiles.lock().unwrap().enable_sync(&id, Path::new(&parent), &password)?;
-    sync::sync_all(&app);
-    Ok(p)
+async fn sync_enable(app: tauri::AppHandle, id: String, parent: String, password: String) -> Res<Profile> {
+    blocking(move || {
+        #[cfg(target_os = "android")]
+        let p = if parent.starts_with("content://") {
+            android_sync::enable(&app, &id, &parent, &password)?
+        } else {
+            app.state::<AppState>().profiles.lock().unwrap().enable_sync(&id, Path::new(&parent), &password)?
+        };
+        #[cfg(not(target_os = "android"))]
+        let p = app.state::<AppState>().profiles.lock().unwrap().enable_sync(&id, Path::new(&parent), &password)?;
+        sync::sync_all(&app);
+        Ok(p)
+    })
+    .await
 }
 
 /// Add a profile that's already synced from another device, and open it.
 #[tauri::command]
-fn sync_join(app: tauri::AppHandle, state: State<AppState>, folder: String, password: String) -> Res<ProfilesView> {
-    let p = state.profiles.lock().unwrap().join_sync(Path::new(&folder), &password)?;
-    sync::sync_all(&app);
-    let mut mgr = state.profiles.lock().unwrap();
-    let store = mgr.open_store(&p.id)?;
-    mgr.set_active(&p.id)?;
-    *state.store.lock().unwrap() = store;
-    profiles_view(&mgr)
+async fn sync_join(app: tauri::AppHandle, folder: String, password: String) -> Res<ProfilesView> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        #[cfg(target_os = "android")]
+        let p = if folder.starts_with("content://") {
+            android_sync::join(&app, &folder, &password)?
+        } else {
+            state.profiles.lock().unwrap().join_sync(Path::new(&folder), &password)?
+        };
+        #[cfg(not(target_os = "android"))]
+        let p = state.profiles.lock().unwrap().join_sync(Path::new(&folder), &password)?;
+        sync::sync_all(&app);
+        let mut mgr = state.profiles.lock().unwrap();
+        let store = mgr.open_store(&p.id)?;
+        mgr.set_active(&p.id)?;
+        *state.store.lock().unwrap() = store;
+        profiles_view(&mgr)
+    })
+    .await
 }
 
 #[tauri::command]
-fn sync_disable(state: State<AppState>, id: String, remove_copy: bool) -> Res<Profile> {
-    state.profiles.lock().unwrap().disable_sync(&id, remove_copy)
+async fn sync_disable(app: tauri::AppHandle, id: String, remove_copy: bool) -> Res<Profile> {
+    blocking(move || {
+        #[cfg(target_os = "android")]
+        return android_sync::disable(&app, &id, remove_copy);
+        #[cfg(not(target_os = "android"))]
+        app.state::<AppState>().profiles.lock().unwrap().disable_sync(&id, remove_copy)
+    })
+    .await
+}
+
+/// A sync folder chosen with Android's folder picker. Desktop uses the file dialog instead.
+#[derive(Serialize)]
+struct PickedFolder {
+    uri: String,
+    name: String,
+}
+
+#[tauri::command]
+async fn sync_pick_folder(app: tauri::AppHandle) -> Result<PickedFolder, String> {
+    #[cfg(target_os = "android")]
+    {
+        let picked = tauri::async_runtime::spawn_blocking(move || android_sync::pick(&app))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(PickedFolder { uri: picked.uri, name: picked.name })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("the folder picker is for Android; use the file dialog".into())
+    }
 }
 
 #[derive(Serialize)]
@@ -408,6 +462,10 @@ pub fn run() {
         // Opens the new APK's download for updates.
         builder = builder.plugin(tauri_plugin_opener::init());
     }
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(android_sync::init()).plugin(android_alarms::init());
+    }
     builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -484,6 +542,7 @@ pub fn run() {
             sync_join,
             sync_disable,
             sync_info,
+            sync_pick_folder,
             sync_now,
             settings_get,
             settings_set,

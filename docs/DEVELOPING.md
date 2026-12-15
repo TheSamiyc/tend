@@ -80,8 +80,17 @@ system notification for each, then records it in the profile's `notified`
 table so it fires once per device. Closing the window keeps tend in the tray
 so reminders keep coming; "Quit" in the tray menu stops it.
 
-On Android this loop only runs while the app is open. Scheduling reminders
-with Android's alarm system comes with the Android build.
+On Android tend can be closed at any time, so the loop doesn't run there.
+Instead, whenever something changes (and every 15 minutes while tend is
+open), it hands Android a plan of the next 60 days' reminders, at most
+1,000, in local time (`reminders::plan`, `src-tauri/src/android_alarms.rs`).
+`ReminderAlarms.kt` keeps one exact alarm set for the next reminder; when it
+goes off it shows what is due and sets the next one. After a restart, an
+app update, or a change of clock or time zone the alarm is set again.
+Reminders missed while the phone was off by more than 10 minutes come as one
+notice. The last item of a plan asks you to open tend so reminders keep
+coming. The plan's logic (`ReminderPlan.kt`) has JVM tests:
+`gradle -p tests/android-logic test`.
 
 ## Sync
 
@@ -129,6 +138,14 @@ devices (Google Drive, OneDrive, Syncthing...). See `crates/tend-core/src/sync.r
   reads back the same. If the store can't be used, the file stays and keeps
   working; if a key can't be read, sync asks for the password again. Linux
   and macOS development builds keep key files.
+- On Android, apps get no file paths for shared folders. The person picks
+  the folder with the system folder picker and tend keeps permission to it
+  (`SafPlugin.kt` in the Android project, `src-tauri/src/android_sync.rs`).
+  Sync then works on a copy in `<data>/sync-mirror/`: other devices' files
+  are copied in before each sync (unchanged ones skipped), and this device's
+  file is copied back when it changed. Google Drive's app doesn't offer its
+  folders to other apps, so on Android the folder has to be one another app
+  keeps in step (Syncthing, FolderSync and the like).
 - Performance: with 5,000 tasks, a sync where nothing changed takes about
   0.1 s, and a full first merge about 0.6 s (release build).
 
@@ -194,13 +211,21 @@ version, opens `tend-android.apk` from that release so Android can download
 and install it (Android doesn't allow apps to update themselves silently
 outside an app store). The APK is signed with the release keystore from the
 `ANDROID_KEYSTORE` (base64) and `ANDROID_KEYSTORE_PASSWORD` secrets, key alias
-`tend`; `scripts/android-release-signing.py` adds the signing settings to the
-generated Android project. Every APK must be signed with that same keystore,
+`tend`; the signing settings are in
+`src-tauri/gen/android/app/build.gradle.kts`. Every APK must be signed with that same keystore,
 or Android refuses to install it over the old one.
 
 If the private key is lost, make a new pair with `npx tauri signer generate`,
 put the new public key in `tauri.conf.json`, and everyone has to install the
 next version by hand once.
+
+### The Android project
+
+`src-tauri/gen/android` is kept in git, so Android-only settings and code
+live there (the exact-alarm permission in `AndroidManifest.xml`, release
+signing). Tauri regenerates the files its own `.gitignore` lists on every
+build. After a Tauri upgrade, compare with a fresh `npx tauri android init`
+in a scratch copy and bring over what changed, keeping tend's edits.
 
 CI builds (`ci.yml`) skip the signed update files using
 `src-tauri/tauri.ci.conf.json`, so they don't need the key.

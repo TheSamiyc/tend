@@ -22,10 +22,16 @@ pub fn time_parse(s: &str) -> Result<chrono::NaiveDateTime> {
     time::parse(s)
 }
 
+/// Format a date-time the way it is stored: `YYYY-MM-DDTHH:MM`, or
+/// `YYYY-MM-DD` when `date_only`.
+pub fn time_format(dt: chrono::NaiveDateTime, date_only: bool) -> String {
+    time::format(dt, date_only)
+}
+
 pub use error::{Error, Result};
 pub use events::{Event, EventInput, Occurrence};
 pub use ics::ImportSummary;
-pub use profiles::{KeyStore, Profile, ProfileManager, SyncJob, SyncMode};
+pub use profiles::{KeyStore, Profile, ProfileManager, SyncJob, SyncMode, SyncRemote};
 pub use reminders::{split_gap, Reminder, ReminderSettings};
 pub use store::Store;
 pub use sync::{SyncConflict, SyncDevice, SyncReport, SyncRun};

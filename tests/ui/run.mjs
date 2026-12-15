@@ -27,8 +27,9 @@ const test = (name, fn) => tests.push({ name, fn });
 const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
-async function open(addons = []) {
-  const page = await browser.newPage();
+async function open(addons = [], pageOptions = {}, homeSync = "synced") {
+  const page = await browser.newPage(pageOptions);
+  await page.addInitScript((m) => { window.__homeSync = m; }, homeSync);
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript((a) => { window.__addons = a; }, addons);
@@ -64,6 +65,25 @@ test("Sync details show devices, conflicts and failed syncs", async () => {
   await d.getByRole("button", { name: "Done" }).click();
   // Back in profile settings, which stayed open underneath.
   await page.getByRole("heading", { name: "Profile settings" }).waitFor();
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("On a phone, sync uses the system folder picker", async () => {
+  const phone = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36";
+  const { page, errors } = await open([], { userAgent: phone, viewport: { width: 412, height: 900 } }, "local");
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Profile settings" }).click();
+  await page.getByRole("button", { name: "Turn on sync…" }).click();
+  const d = page.locator("dialog[open]").last();
+  await d.getByText("Syncthing or FolderSync").waitFor();
+  await d.getByRole("button", { name: "Choose…" }).click();
+  await page.waitForFunction(() => document.querySelector("dialog[open] input[name=folder]")?.value === "Sync");
+  await d.locator("input[name=password]").fill("correct horse");
+  await d.locator("input[name=password2]").fill("correct horse");
+  await d.getByRole("button", { name: "Turn on sync" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "sync_enable"));
+  const [call] = await calls(page, "sync_enable");
+  assert(call.args.parent.startsWith("content://"), `parent was ${call.args.parent}`);
   assert(errors.length === 0, errors.join("\n"));
 });
 

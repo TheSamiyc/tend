@@ -9,7 +9,7 @@
     claude_access: false, notify: true, sync_id: null, last_synced: null, addons: {},
   });
   const db = {
-    profiles: { active: "p1", profiles: [profile("p1", "Home", "synced"), profile("p2", "Work", "local")] },
+    profiles: { active: "p1", profiles: [profile("p1", "Home", window.__homeSync ?? "synced"), profile("p2", "Work", "local")] },
     tasks: [{
       id: "t1", list_id: null, parent_id: null, title: "Water plants", notes: "", due: ymd, priority: 0,
       rrule: null, completed_at: null, tags: [], created_at: "x",
@@ -54,6 +54,8 @@
       ],
     }),
     sync_disable: () => profile("p1", "Home", "local"),
+    sync_pick_folder: () => ({ uri: "content://com.android.externalstorage.documents/tree/primary%3ASync", name: "Sync" }),
+    sync_enable: () => profile("p2", "Work", "synced"),
     profile_delete: () => db.profiles,
     events_between: () => [],
     // Records how many addon frames were still running when the switch happened.
