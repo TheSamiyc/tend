@@ -4,6 +4,7 @@ import {
   startOfDay, toast, ymd,
 } from "./dom";
 import { lists, refresh } from "./main";
+import { icon } from "./icons";
 
 export type TaskFilter =
   | { kind: "today" }
@@ -143,7 +144,7 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
         meta.length ? h("span", { class: "task-meta" }, ...meta) : null,
       ),
       !t.parent_id
-        ? h("button", { class: "icon subtle", title: "Add subtask", "aria-label": "Add subtask", onclick: () => editTask(null, { parent_id: t.id, list_id: t.list_id }) }, "+")
+        ? h("button", { class: "icon subtle", title: "Add subtask", "aria-label": "Add subtask", onclick: () => editTask(null, { parent_id: t.id, list_id: t.list_id }) }, icon("plus"))
         : null,
     ),
     children.length ? h("ul", { class: "subtasks" }, ...children.map((c) => taskRow(c, []))) : null,

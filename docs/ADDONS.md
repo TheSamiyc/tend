@@ -67,11 +67,11 @@ addons start again.
 
 ## Themes
 
-tend's look comes from CSS variables. A theme usually only overrides them:
+tend's look comes from CSS variables (the full list is in
+[`docs/DESIGN.md`](DESIGN.md)). A theme usually only overrides these:
 
 ```css
 :root {
-  --accent: #6b8afd;
   --bg: #0f1424;
   --panel: #151c31;
   --line: #243050;
@@ -83,6 +83,12 @@ tend's look comes from CSS variables. A theme usually only overrides them:
   color-scheme: dark;
 }
 ```
+
+The accent color comes from the open profile's color, so a theme can't set
+it. tend works out the colors drawn from it (`--accent-fill`, `--on-accent`,
+`--accent-text`) against your theme's background, so buttons and tags stay
+readable. Keep `--text` and `--muted` at a contrast of at least 4.5:1 with
+`--bg` and `--panel`, as tend's own colors are.
 
 You can also style any element (see [`src/styles.css`](../src/styles.css) for
 class names), but class names can change between versions, while the
@@ -102,7 +108,8 @@ If the script calls `tend.ui.addView({ title })`, its page shows up in the
 sidebar under **Addons**, and whatever it puts in `document.body` is what the
 person sees. Basic styles that follow the current theme are already applied
 (`h1`, `button`, `input`, `.cards`, `.card`, `.muted`), and the theme
-variables (`var(--accent)` and the rest) work too. A script that never calls
+variables (`var(--accent-fill)`, `var(--on-accent)`, `var(--accent-text)`
+and the rest) work too. A script that never calls
 `addView` just runs in the background while its profile is open.
 
 ```js

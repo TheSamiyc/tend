@@ -5,7 +5,7 @@
   const pad = (n) => String(n).padStart(2, "0");
   const ymd = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
   const profile = (id, name, sync) => ({
-    id, name, color: "#6b8afd", sync, sync_folder: sync === "synced" ? "C:/Drive/tend-home" : null,
+    id, name, color: window.__profileColor ?? "#6b8afd", sync, sync_folder: sync === "synced" ? "C:/Drive/tend-home" : null,
     claude_access: false, notify: true, sync_id: null, last_synced: null, addons: {},
   });
   const db = {

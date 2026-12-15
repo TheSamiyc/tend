@@ -3,6 +3,7 @@ import {
   addDays, attempt, closeDialogOf, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek, toast, ymd,
 } from "./dom";
 import { refresh } from "./main";
+import { icon } from "./icons";
 import { editTask } from "./tasks";
 
 type Mode = "month" | "week" | "day";
@@ -216,7 +217,7 @@ function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
       return col;
     }),
   );
-  const scroller = h("div", { class: "grid-scroll" }, body);
+  const scroller = h("div", { class: "grid-scroll", tabindex: 0, role: "region", "aria-label": "Hours" }, body);
   // Start scrolled to 7 AM.
   requestAnimationFrame(() => (scroller.scrollTop = 7 * HOUR_PX));
   return h("div", { class: "time-grid" }, head, allDay, scroller);
@@ -248,9 +249,9 @@ export async function renderCalendar(main: HTMLElement) {
   const header = h("header", { class: "view-header cal-header" },
     h("h1", {}, title()),
     h("div", { class: "header-actions" },
-      h("button", { class: "ghost", "aria-label": "Previous", onclick: () => step(-1) }, "‹"),
+      h("button", { class: "ghost square", "aria-label": "Previous", onclick: () => step(-1) }, icon("left")),
       h("button", { class: "ghost", onclick: () => { cursor = startOfDay(new Date()); refresh(); } }, "Today"),
-      h("button", { class: "ghost", "aria-label": "Next", onclick: () => step(1) }, "›"),
+      h("button", { class: "ghost square", "aria-label": "Next", onclick: () => step(1) }, icon("right")),
       h("div", { class: "segmented" }, modeBtn("day", "Day"), modeBtn("week", "Week"), modeBtn("month", "Month")),
       h("button", { class: "ghost", onclick: importIcs }, "Import .ics"),
       h("button", { class: "primary", onclick: () => editEvent(null, cursor, 9) }, "New event"),

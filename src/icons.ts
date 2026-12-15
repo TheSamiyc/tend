@@ -1,0 +1,29 @@
+// tend's icons: small line drawings on a 24px grid that take the text color.
+// Kept here as path data so the app needs no icon font or image files.
+
+const PATHS = {
+  menu: "M4 7h16M4 12h16M4 17h16",
+  plus: "M12 5v14M5 12h14",
+  left: "M15 6l-6 6 6 6",
+  right: "M9 6l6 6-6 6",
+  close: "M6 6l12 12M18 6L6 18",
+  // Settings: three sliders.
+  settings: "M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1M15 5v4M9 10v4M17 15v4",
+  warning: "M12 4l9 16H3zM12 10v4M12 17v.5",
+} as const;
+
+export type IconName = keyof typeof PATHS;
+
+const NS = "http://www.w3.org/2000/svg";
+
+/** An icon. Decorative: label the button around it. */
+export function icon(name: IconName): SVGSVGElement {
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", `glyph glyph-${name}`);
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", PATHS[name]);
+  svg.append(path);
+  return svg;
+}
