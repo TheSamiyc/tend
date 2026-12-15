@@ -82,7 +82,8 @@ impl Server {
     }
 
     fn manager(&self) -> R<ProfileManager> {
-        ProfileManager::open(&self.dir).map_err(s)
+        // Never `open`: that may write profiles.json while the app is using it.
+        ProfileManager::open_existing(&self.dir).map_err(s)
     }
 
     /// The profile named in `args.profile` (name or id), else the one open in
@@ -260,8 +261,8 @@ impl Server {
                 let to = match str_arg(args, "to") {
                     Some(t) => t.to_string(),
                     None => {
-                        let f =
-                            chrono::NaiveDate::parse_from_str(&from[..from.len().min(10)], "%Y-%m-%d").map_err(s)?;
+                        let f = chrono::NaiveDate::parse_from_str(from.get(..10).unwrap_or(&from), "%Y-%m-%d")
+                            .map_err(s)?;
                         (f + chrono::Duration::days(1)).format("%Y-%m-%d").to_string()
                     }
                 };
@@ -550,6 +551,8 @@ mod tests {
         let a = ok(&srv, "agenda", json!({"from": "2026-12-15"}));
         assert_eq!(a["events"][0]["title"], "Dentist");
         assert_eq!(call(&srv, "update_task", json!({"id": "missing"}))["isError"], true);
+        // Odd input is an error for Claude, not a crash.
+        assert_eq!(call(&srv, "agenda", json!({"from": "día 15 de diciembre"}))["isError"], true);
     }
 
     #[test]

@@ -61,6 +61,32 @@ struct Registry {
     profiles: Vec<Profile>,
 }
 
+const TRASH_STAMP: &str = "%Y%m%dT%H%M%SZ";
+
+/// Write a file and flush it to disk before it replaces anything.
+fn write_synced(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut f = fs::File::create(path)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// A profile's sync, ready to run away from the registry (see `sync_job`).
+pub struct SyncJob {
+    pub profile_id: String,
+    db_path: PathBuf,
+    folder: PathBuf,
+    key: SyncKey,
+    device_id: String,
+}
+
+impl SyncJob {
+    pub fn run(&self) -> Result<SyncReport> {
+        Store::open(&self.db_path)?.sync_folder(&self.folder, &self.key, &self.device_id)
+    }
+}
+
 /// Keeps the list of profiles in `profiles.json` and one database per profile
 /// under `profiles/<id>.sqlite`.
 pub struct ProfileManager {
@@ -78,6 +104,7 @@ impl ProfileManager {
         let registry =
             if path.exists() { serde_json::from_str(&fs::read_to_string(&path)?)? } else { Registry::default() };
         let mut mgr = Self { root, registry };
+        mgr.purge_deleted(chrono::Utc::now());
         if mgr.registry.device_id.is_none() {
             mgr.registry.device_id = Some(uuid::Uuid::new_v4().to_string());
             mgr.save()?;
@@ -90,10 +117,28 @@ impl ProfileManager {
         Ok(mgr)
     }
 
+    /// Open the registry without changing anything on disk, for other
+    /// processes such as the MCP server. Fails if tend was never started.
+    pub fn open_existing(root: impl AsRef<Path>) -> Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let path = root.join("profiles.json");
+        if !path.exists() {
+            return Err(Error::NotFound(format!(
+                "no tend profiles in {} (open the tend app once to set it up)",
+                root.display()
+            )));
+        }
+        let registry: Registry = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        if registry.profiles.is_empty() {
+            return Err(Error::NotFound("tend has no profiles yet".into()));
+        }
+        Ok(Self { root, registry })
+    }
+
     fn save(&self) -> Result<()> {
         let path = self.root.join("profiles.json");
         let tmp = self.root.join("profiles.json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(&self.registry)?)?;
+        write_synced(&tmp, serde_json::to_string_pretty(&self.registry)?.as_bytes())?;
         fs::rename(tmp, path)?;
         Ok(())
     }
@@ -130,7 +175,10 @@ impl ProfileManager {
             color: default_color(),
             sync,
             sync_folder: None,
-            claude_access: sync == SyncMode::Synced || self.registry.profiles.is_empty(),
+            // Only the very first profile is shared with Claude by default;
+            // every other one, including profiles joined from another device,
+            // stays private until the person turns it on.
+            claude_access: self.registry.profiles.is_empty(),
             notify: true,
             sync_id: None,
             last_synced: None,
@@ -279,40 +327,83 @@ impl ProfileManager {
 
     /// Sync one profile now. Does nothing for local-only profiles.
     pub fn sync_profile(&mut self, id: &str) -> Result<Option<SyncReport>> {
-        let p = self.get(id)?.clone();
+        let Some(job) = self.sync_job(id)? else { return Ok(None) };
+        let report = job.run()?;
+        self.mark_synced(id)?;
+        Ok(Some(report))
+    }
+
+    /// Everything needed to sync a profile, so the (slow, folder-bound) work
+    /// can run without holding the registry. `None` for local-only profiles.
+    pub fn sync_job(&self, id: &str) -> Result<Option<SyncJob>> {
+        let p = self.get(id)?;
         let (SyncMode::Synced, Some(folder)) = (p.sync, p.sync_folder.as_deref()) else {
             return Ok(None);
         };
         let key =
             self.sync_key(id)?.ok_or_else(|| Error::Invalid(format!("{}: sync password needed again", p.name)))?;
-        let report = self.open_store(id)?.sync_folder(Path::new(folder), &key, self.device_id())?;
-        self.slot(id)?.last_synced = Some(crate::time::now_stamp());
-        self.save()?;
-        Ok(Some(report))
+        Ok(Some(SyncJob {
+            profile_id: p.id.clone(),
+            db_path: self.db_path(id),
+            folder: PathBuf::from(folder),
+            key,
+            device_id: self.device_id().to_string(),
+        }))
     }
 
-    /// Delete a profile and its data. The last profile cannot be deleted.
+    /// Record a successful sync. A profile deleted meanwhile is ignored.
+    pub fn mark_synced(&mut self, id: &str) -> Result<()> {
+        if let Ok(slot) = self.slot(id) {
+            slot.last_synced = Some(crate::time::now_stamp());
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Delete a profile. Its files are moved to `deleted/<id>-<time>/` and
+    /// erased 30 days later, so a mistaken delete can still be recovered by
+    /// hand. The last profile cannot be deleted. The profile's database must
+    /// not be open (Windows can't move open files).
     pub fn delete(&mut self, id: &str) -> Result<()> {
-        self.get(id)?;
+        let p = self.get(id)?.clone();
         if self.registry.profiles.len() == 1 {
             return Err(Error::Invalid("cannot delete the only profile".into()));
+        }
+        let stamp = chrono::Utc::now().format(TRASH_STAMP).to_string();
+        let trash = self.root.join("deleted").join(format!("{id}-{stamp}"));
+        fs::create_dir_all(&trash)?;
+        fs::write(trash.join("profile.json"), serde_json::to_string_pretty(&p)?)?;
+        for suffix in ["", "-wal", "-shm"] {
+            let name = format!("{id}.sqlite{suffix}");
+            let f = self.root.join("profiles").join(&name);
+            if f.exists() {
+                fs::rename(f, trash.join(&name))?;
+            }
         }
         self.registry.profiles.retain(|p| p.id != id);
         if self.registry.active.as_deref() == Some(id) {
             self.registry.active = self.registry.profiles.first().map(|p| p.id.clone());
         }
         self.save()?;
+        // The sync key is not kept: the password unlocks the folder again.
         let kp = self.key_path(id);
         if kp.exists() {
             fs::remove_file(kp)?;
         }
-        for suffix in ["", "-wal", "-shm"] {
-            let f = self.root.join("profiles").join(format!("{id}.sqlite{suffix}"));
-            if f.exists() {
-                fs::remove_file(f)?;
+        Ok(())
+    }
+
+    /// Erase deleted profiles older than 30 days. Best effort.
+    fn purge_deleted(&self, now: chrono::DateTime<chrono::Utc>) {
+        let Ok(entries) = fs::read_dir(self.root.join("deleted")) else { return };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(stamp) = name.rsplit('-').next() else { continue };
+            let Ok(when) = chrono::NaiveDateTime::parse_from_str(stamp, TRASH_STAMP) else { continue };
+            if now.naive_utc() - when > chrono::Duration::days(30) {
+                let _ = fs::remove_dir_all(e.path());
             }
         }
-        Ok(())
     }
 
     pub fn db_path(&self, id: &str) -> PathBuf {
@@ -366,6 +457,49 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.join("devices")).unwrap().count(), 1);
         // The data stays on the device.
         assert_eq!(b.open_store(&pb.id).unwrap().tasks(None, true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleted_profiles_are_kept_for_30_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ProfileManager::open(dir.path()).unwrap();
+        let p = mgr.create("Old", SyncMode::Local).unwrap();
+        mgr.open_store(&p.id)
+            .unwrap()
+            .create_task(crate::TaskInput { title: "keep me".into(), ..Default::default() })
+            .unwrap();
+        mgr.delete(&p.id).unwrap();
+        assert!(mgr.get(&p.id).is_err());
+        assert!(!mgr.db_path(&p.id).exists());
+        let trash: Vec<_> = fs::read_dir(dir.path().join("deleted")).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(trash.len(), 1);
+        let kept = Store::open(trash[0].join(format!("{}.sqlite", p.id))).unwrap();
+        assert_eq!(kept.tasks(None, true).unwrap()[0].title, "keep me");
+        drop(kept);
+        mgr.purge_deleted(chrono::Utc::now() + chrono::Duration::days(29));
+        assert!(trash[0].exists());
+        mgr.purge_deleted(chrono::Utc::now() + chrono::Duration::days(31));
+        assert!(!trash[0].exists());
+    }
+
+    #[test]
+    fn only_the_first_profile_is_shared_with_claude_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ProfileManager::open(dir.path()).unwrap();
+        assert!(mgr.active().unwrap().claude_access);
+        assert!(!mgr.create("Work", SyncMode::Synced).unwrap().claude_access);
+    }
+
+    #[test]
+    fn open_existing_never_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(ProfileManager::open_existing(dir.path()).is_err());
+        assert!(!dir.path().join("profiles.json").exists());
+        ProfileManager::open(dir.path()).unwrap();
+        let before = fs::read(dir.path().join("profiles.json")).unwrap();
+        let mgr = ProfileManager::open_existing(dir.path()).unwrap();
+        assert_eq!(mgr.list().len(), 1);
+        assert_eq!(before, fs::read(dir.path().join("profiles.json")).unwrap());
     }
 
     #[test]
