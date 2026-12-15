@@ -1,0 +1,10 @@
+/* A theme only needs to override tend's variables (see src/styles.css). */
+:root {
+  --bg: #0f1424;
+  --panel: #151c31;
+  --line: #243050;
+  --text: #e4e9f7;
+  --muted: #8b97b8;
+  --danger: #ff6b6b;
+  color-scheme: dark;
+}

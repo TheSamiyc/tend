@@ -1,0 +1,9 @@
+{
+  "id": "day-summary",
+  "name": "Day summary",
+  "version": "1.0.0",
+  "description": "A sidebar page that counts what's due today and this week, with a button to plan tomorrow. Shows how a script addon reads and writes tasks.",
+  "author": "tend",
+  "main": "main.js",
+  "permissions": ["tasks:read", "tasks:write", "events:read", "notifications"]
+}
