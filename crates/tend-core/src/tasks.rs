@@ -63,9 +63,12 @@ impl TaskInput {
         }
         if let Some(r) = &self.rrule {
             recurrence::validate(r)?;
-            if self.due.is_none() {
+            let Some(due) = &self.due else {
                 return Err(Error::Invalid("a repeating task needs a due date".into()));
-            }
+            };
+            // Completing a task moves its due date, which restarts the rule,
+            // so a count ("3 times") would never run out. Fix the end as a date.
+            self.rrule = Some(recurrence::count_to_until(r, parse(due)?)?);
         }
         self.priority = self.priority.min(3);
         let mut tags: Vec<String> = self
@@ -141,9 +144,40 @@ impl Store {
 
     /// Delete a list and every task in it.
     pub fn delete_list(&self, id: &str) -> Result<()> {
+        self.atomic(|| self.delete_list_inner(id))
+    }
+
+    /// Undo `delete_list`: the list and the tasks deleted with it come back.
+    pub fn restore_list(&self, id: &str) -> Result<List> {
+        self.atomic(|| {
+            let stamp: Option<String> = self
+                .conn
+                .query_row("SELECT updated_at FROM lists WHERE id = ?1 AND deleted = 1", [id], |r| r.get(0))
+                .optional()?;
+            let stamp = stamp.ok_or_else(|| Error::NotFound(format!("deleted list {id}")))?;
+            let now = now_stamp();
+            self.conn.execute("UPDATE lists SET deleted = 0, updated_at = ?2 WHERE id = ?1", params![id, now])?;
+            self.conn.execute(
+                "UPDATE tasks SET deleted = 0, updated_at = ?3 WHERE deleted = 1 AND list_id = ?1 AND updated_at = ?2",
+                params![id, stamp, now],
+            )?;
+            self.lists()?.into_iter().find(|l| l.id == id).ok_or_else(|| Error::NotFound(format!("list {id}")))
+        })
+    }
+
+    fn delete_list_inner(&self, id: &str) -> Result<()> {
         let now = now_stamp();
-        self.conn.execute("UPDATE lists SET deleted = 1, updated_at = ?2 WHERE id = ?1", params![id, now])?;
-        self.conn.execute("UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE list_id = ?1", params![id, now])?;
+        let n = self
+            .conn
+            .execute("UPDATE lists SET deleted = 1, updated_at = ?2 WHERE id = ?1 AND deleted = 0", params![id, now])?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("list {id}")));
+        }
+        // Only tasks still there, so undo doesn't revive ones deleted earlier.
+        self.conn.execute(
+            "UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE list_id = ?1 AND deleted = 0",
+            params![id, now],
+        )?;
         Ok(())
     }
 
@@ -230,6 +264,18 @@ impl Store {
             if parent.parent_id.is_some() {
                 return Err(Error::Invalid("subtasks can only go one level deep".into()));
             }
+            if let Some(me) = self_id {
+                let has_children: bool = self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM tasks WHERE parent_id = ?1 AND deleted = 0)",
+                    [me],
+                    |r| r.get(0),
+                )?;
+                if has_children {
+                    return Err(Error::Invalid(
+                        "a task that has subtasks can't become a subtask (subtasks go one level deep)".into(),
+                    ));
+                }
+            }
             // Subtasks always live in their parent's list.
             input.list_id = parent.list_id;
         }
@@ -237,6 +283,10 @@ impl Store {
     }
 
     pub fn create_task(&self, input: TaskInput) -> Result<Task> {
+        self.atomic(|| self.create_task_inner(input))
+    }
+
+    fn create_task_inner(&self, input: TaskInput) -> Result<Task> {
         let mut input = input.clean()?;
         self.check_parent(&mut input, None)?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -261,7 +311,12 @@ impl Store {
     }
 
     pub fn update_task(&self, id: &str, input: TaskInput) -> Result<Task> {
+        self.atomic(|| self.update_task_inner(id, input))
+    }
+
+    fn update_task_inner(&self, id: &str, input: TaskInput) -> Result<Task> {
         let mut input = input.clean()?;
+        let now = now_stamp();
         self.check_parent(&mut input, Some(id))?;
         let n = self.conn.execute(
             "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, due = ?6, \
@@ -275,7 +330,7 @@ impl Store {
                 input.due,
                 input.priority,
                 input.rrule,
-                now_stamp()
+                now
             ],
         )?;
         if n == 0 {
@@ -284,23 +339,55 @@ impl Store {
         // Keep subtasks in the same list as their parent.
         self.conn.execute(
             "UPDATE tasks SET list_id = ?2, updated_at = ?3 WHERE parent_id = ?1 AND list_id IS NOT ?2",
-            params![id, input.list_id, now_stamp()],
+            params![id, input.list_id, now],
         )?;
         self.set_tags(id, &input.tags)?;
         self.task(id)
     }
 
+    /// Delete a task and its subtasks. They are only marked deleted, so
+    /// `restore_task` can bring them back.
     pub fn delete_task(&self, id: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE id = ?1 OR parent_id = ?1",
+            "UPDATE tasks SET deleted = 1, updated_at = ?2 WHERE (id = ?1 OR parent_id = ?1) AND deleted = 0",
             params![id, now_stamp()],
         )?;
         Ok(())
     }
 
+    /// Undo `delete_task`: bring back the task and the subtasks deleted with
+    /// it (not ones deleted earlier on their own).
+    pub fn restore_task(&self, id: &str) -> Result<Task> {
+        self.atomic(|| {
+            let stamp: Option<String> = self
+                .conn
+                .query_row("SELECT updated_at FROM tasks WHERE id = ?1 AND deleted = 1", [id], |r| r.get(0))
+                .optional()?;
+            let stamp = stamp.ok_or_else(|| Error::NotFound(format!("deleted task {id}")))?;
+            // A subtask can only come back if its parent is there.
+            if let Some(pid) = self
+                .conn
+                .query_row("SELECT parent_id FROM tasks WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?
+            {
+                self.task(&pid)
+                    .map_err(|_| Error::Invalid("its parent task was deleted; restore that first".into()))?;
+            }
+            self.conn.execute(
+                "UPDATE tasks SET deleted = 0, updated_at = ?3 \
+                 WHERE deleted = 1 AND (id = ?1 OR parent_id = ?1) AND updated_at = ?2",
+                params![id, stamp, now_stamp()],
+            )?;
+            self.task(id)
+        })
+    }
+
     /// Mark a task done. A repeating task instead moves to its next due date
     /// and its subtasks are reopened; if the series has ended it is completed.
     pub fn complete_task(&self, id: &str) -> Result<Task> {
+        self.atomic(|| self.complete_task_inner(id))
+    }
+
+    fn complete_task_inner(&self, id: &str) -> Result<Task> {
         let t = self.task(id)?;
         let now = now_stamp();
         if let (Some(rule), Some(due)) = (&t.rrule, &t.due) {
@@ -392,6 +479,70 @@ mod tests {
         assert_eq!(t.due.unwrap(), (future + chrono::Duration::days(7)).format("%Y-%m-%d").to_string());
         assert!(s.task(&sub.id).unwrap().completed_at.is_none());
         assert!(s.create_task(TaskInput { rrule: Some("FREQ=DAILY".into()), ..input("No due") }).is_err());
+    }
+
+    #[test]
+    fn counted_repeat_ends() {
+        let s = Store::open_in_memory().unwrap();
+        let t = s
+            .create_task(TaskInput {
+                due: Some("2030-01-01".into()),
+                rrule: Some("FREQ=DAILY;COUNT=2".into()),
+                ..input("Twice")
+            })
+            .unwrap();
+        assert!(s.complete_task(&t.id).unwrap().completed_at.is_none());
+        let t = s.complete_task(&t.id).unwrap();
+        assert!(t.completed_at.is_some(), "the second completion ends the series");
+    }
+
+    #[test]
+    fn parent_with_subtasks_cannot_become_subtask() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s.create_task(input("A")).unwrap();
+        let b = s.create_task(input("B")).unwrap();
+        s.create_task(TaskInput { parent_id: Some(b.id.clone()), ..input("C") }).unwrap();
+        assert!(s.update_task(&b.id, TaskInput { parent_id: Some(a.id.clone()), ..input("B") }).is_err());
+    }
+
+    #[test]
+    fn failed_change_leaves_nothing_behind() {
+        let s = Store::open_in_memory().unwrap();
+        s.conn
+            .execute_batch(
+                "CREATE TRIGGER boom BEFORE INSERT ON task_tags WHEN NEW.tag = 'boom' \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        assert!(s.create_task(TaskInput { tags: vec!["ok".into(), "boom".into()], ..input("X") }).is_err());
+        assert!(s.tasks(None, true).unwrap().is_empty());
+        let t = s.create_task(TaskInput { tags: vec!["ok".into()], ..input("Y") }).unwrap();
+        assert!(s.update_task(&t.id, TaskInput { tags: vec!["boom".into()], ..input("Y2") }).is_err());
+        let t = s.task(&t.id).unwrap();
+        assert_eq!((t.title.as_str(), t.tags.clone()), ("Y", vec!["ok".to_string()]));
+    }
+
+    #[test]
+    fn deleted_tasks_and_lists_can_be_restored() {
+        let s = Store::open_in_memory().unwrap();
+        let list = s.create_list("Home").unwrap();
+        let p = s.create_task(TaskInput { list_id: Some(list.id.clone()), ..input("Parent") }).unwrap();
+        let early = s.create_task(TaskInput { parent_id: Some(p.id.clone()), ..input("Gone earlier") }).unwrap();
+        s.delete_task(&early.id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let kid = s.create_task(TaskInput { parent_id: Some(p.id.clone()), ..input("Kid") }).unwrap();
+        s.delete_task(&p.id).unwrap();
+        assert!(s.restore_task(&kid.id).is_err(), "parent is still deleted");
+        s.restore_task(&p.id).unwrap();
+        assert!(s.task(&kid.id).is_ok());
+        assert!(s.task(&early.id).is_err(), "deleted before, stays deleted");
+        assert!(s.restore_task(&p.id).is_err(), "nothing to restore");
+
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        s.delete_list(&list.id).unwrap();
+        assert!(s.task(&p.id).is_err());
+        s.restore_list(&list.id).unwrap();
+        assert_eq!(s.tasks(Some(&list.id), false).unwrap().len(), 2);
     }
 
     #[test]

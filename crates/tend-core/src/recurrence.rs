@@ -47,6 +47,23 @@ pub fn validate(rule: &str) -> Result<()> {
     build(rule, chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap().into()).map(|_| ())
 }
 
+/// Replace a `COUNT=n` limit with the `UNTIL` date it works out to for a
+/// series starting at `start`. Rules without a count are returned as is.
+pub fn count_to_until(rule: &str, start: NaiveDateTime) -> Result<String> {
+    let rule = rule.trim();
+    let rule = rule.strip_prefix("RRULE:").unwrap_or(rule);
+    let parts: Vec<&str> = rule.split(';').filter(|p| !p.trim().is_empty()).collect();
+    if !parts.iter().any(|p| p.to_ascii_uppercase().starts_with("COUNT=")) {
+        return Ok(rule.to_string());
+    }
+    let set = build(rule, start)?;
+    let last = set.all(LIMIT).dates.last().map(|d| d.naive_utc()).unwrap_or(start);
+    let mut out: Vec<String> =
+        parts.into_iter().filter(|p| !p.to_ascii_uppercase().starts_with("COUNT=")).map(str::to_string).collect();
+    out.push(format!("UNTIL={}", last.format("%Y%m%dT%H%M%S")));
+    Ok(out.join(";"))
+}
+
 /// Occurrences of a series that starts at `start`, within `[from, to)`.
 pub fn between(rule: &str, start: NaiveDateTime, from: NaiveDateTime, to: NaiveDateTime) -> Result<Vec<NaiveDateTime>> {
     let set = build(rule, start)?;
@@ -85,5 +102,16 @@ mod tests {
         assert_eq!(next_after("FREQ=DAILY;INTERVAL=2", start, start).unwrap(), Some(parse("2026-02-02").unwrap()));
         assert_eq!(next_after("RRULE:FREQ=DAILY;UNTIL=20260131", start, start).unwrap(), None);
         assert!(validate("FREQ=NEVER").is_err());
+    }
+
+    #[test]
+    fn count_becomes_until() {
+        let start = parse("2026-12-14T09:00").unwrap();
+        assert_eq!(count_to_until("FREQ=DAILY;COUNT=3", start).unwrap(), "FREQ=DAILY;UNTIL=20261216T090000");
+        assert_eq!(count_to_until("FREQ=WEEKLY", start).unwrap(), "FREQ=WEEKLY");
+        let r = count_to_until("RRULE:FREQ=DAILY;COUNT=2", start).unwrap();
+        assert_eq!(next_after(&r, start, start).unwrap(), Some(parse("2026-12-15T09:00").unwrap()));
+        let second = parse("2026-12-15T09:00").unwrap();
+        assert_eq!(next_after(&r, second, second).unwrap(), None);
     }
 }

@@ -145,9 +145,26 @@ impl Store {
         self.event(id)
     }
 
+    /// Delete an event (the whole series if it repeats). It is only marked
+    /// deleted, so `restore_event` can bring it back.
     pub fn delete_event(&self, id: &str) -> Result<()> {
-        self.conn.execute("UPDATE events SET deleted = 1, updated_at = ?2 WHERE id = ?1", params![id, now_stamp()])?;
+        self.conn.execute(
+            "UPDATE events SET deleted = 1, updated_at = ?2 WHERE id = ?1 AND deleted = 0",
+            params![id, now_stamp()],
+        )?;
         Ok(())
+    }
+
+    /// Undo `delete_event`.
+    pub fn restore_event(&self, id: &str) -> Result<Event> {
+        let n = self.conn.execute(
+            "UPDATE events SET deleted = 0, updated_at = ?2 WHERE id = ?1 AND deleted = 1",
+            params![id, now_stamp()],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("deleted event {id}")));
+        }
+        self.event(id)
     }
 
     pub(crate) fn event_id_by_uid(&self, uid: &str) -> Result<Option<String>> {
@@ -158,10 +175,17 @@ impl Store {
     pub fn events_between(&self, from: &str, to: &str) -> Result<Vec<Occurrence>> {
         let from_dt = parse(from)?;
         let to_dt = parse(to)?;
-        let mut st = self.conn.prepare(&format!("SELECT {EVENT_COLS} FROM events WHERE deleted = 0 AND start < ?1"))?;
-        // Compare as strings: dates sort before same-day times, which is what we want.
+        // A rough first cut in SQL, exact checks below. Times are compared as
+        // strings: dates sort before same-day times. Single events that ended
+        // well before `from` are skipped (an event with no end lasts at most a
+        // day, hence the two-day margin); repeating ones are always expanded.
+        let margin = format(from_dt - Duration::days(2), true);
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT {EVENT_COLS} FROM events WHERE deleted = 0 AND start < ?1 \
+             AND (rrule IS NOT NULL OR COALESCE(end, start) >= ?2)"
+        ))?;
         let events: Vec<Event> =
-            st.query_map([format(to_dt, false)], event_from_row)?.collect::<rusqlite::Result<_>>()?;
+            st.query_map(params![format(to_dt, false), margin], event_from_row)?.collect::<rusqlite::Result<_>>()?;
 
         let mut out = Vec::new();
         for ev in events {
@@ -206,6 +230,29 @@ mod tests {
         let titles: Vec<_> = got.iter().map(|o| o.event.title.as_str()).collect();
         assert_eq!(titles, vec!["Trip", "Dentist"]);
         assert!(s.create_event(ev("Backwards", "2026-12-15T10:00", Some("2026-12-15T09:00"))).is_err());
+    }
+
+    #[test]
+    fn long_and_old_events() {
+        let s = Store::open_in_memory().unwrap();
+        s.create_event(EventInput { all_day: true, ..ev("Year", "2026-01-01", Some("2027-01-01")) }).unwrap();
+        s.create_event(ev("Long ago", "2020-03-01T10:00", None)).unwrap();
+        s.create_event(ev("Overnight", "2026-12-14T22:00", Some("2026-12-15T02:00"))).unwrap();
+        s.create_event(ev("Open end", "2026-12-14T23:30", None)).unwrap();
+        let titles: Vec<_> =
+            s.events_between("2026-12-15", "2026-12-16").unwrap().into_iter().map(|o| o.event.title).collect();
+        assert_eq!(titles, vec!["Year", "Overnight", "Open end"]);
+    }
+
+    #[test]
+    fn deleted_event_can_be_restored() {
+        let s = Store::open_in_memory().unwrap();
+        let e = s.create_event(ev("Dentist", "2026-12-15T10:00", None)).unwrap();
+        s.delete_event(&e.id).unwrap();
+        assert!(s.event(&e.id).is_err());
+        s.restore_event(&e.id).unwrap();
+        assert!(s.event(&e.id).is_ok());
+        assert!(s.restore_event(&e.id).is_err());
     }
 
     #[test]
