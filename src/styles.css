@@ -319,6 +319,8 @@ main {
   background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px var(--hour));
 }
 .cal-item.timed { position: absolute; white-space: normal; border-left: 3px solid var(--accent-fill); padding: 2px 5px; }
+.cal-item.dragging { opacity: .85; box-shadow: var(--shadow-sm); z-index: 2; cursor: grabbing; }
+.drop-target { outline: 2px solid var(--accent-fill); outline-offset: -2px; }
 .now-line { position: absolute; left: 0; right: 0; height: 2px; background: var(--danger); pointer-events: none; }
 
 /* -- Addons -- */

@@ -1,4 +1,4 @@
-import { api, Occurrence, Task } from "./api";
+import { api, Occurrence, Task, taskToInput } from "./api";
 import {
   addDays, attempt, chooseDialog, closeDialogOf, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek,
   isPhone, toast, ymd, ymdhm,
@@ -217,15 +217,161 @@ function taskChip(t: Task, at?: string): HTMLElement {
   }, "☐ ", at ? h("time", {}, timeLabel(at)) : "", t.title);
 }
 
+type TaskSlot = { field: "start" | "due"; start: string; end: string } | "all-day";
+
 /** Where a task goes on `day`: at its start time (a time set aside for it,
  *  as long as its estimate), else on its due date (at the due time, if any). */
-function taskSlot(t: Task, day: Date): { start: string; end: string } | "all-day" | null {
+function taskSlot(t: Task, day: Date): TaskSlot | null {
   const key = ymd(day);
-  const block = (start: string, minutes: number) =>
-    ({ start, end: ymdhm(new Date(parseLocal(start).getTime() + minutes * 60000)) });
-  if (t.start?.includes("T") && t.start.slice(0, 10) === key) return block(t.start, t.estimate_minutes ?? 30);
+  const block = (field: "start" | "due", start: string, minutes: number) =>
+    ({ field, start, end: ymdhm(new Date(parseLocal(start).getTime() + minutes * 60000)) });
+  if (t.start?.includes("T") && t.start.slice(0, 10) === key) return block("start", t.start, t.estimate_minutes ?? 30);
   if (t.due?.slice(0, 10) !== key) return null;
-  return t.due.includes("T") ? block(t.due, 30) : "all-day";
+  return t.due.includes("T") ? block("due", t.due, 30) : "all-day";
+}
+
+// ---- drag to reschedule (mouse and pen; on touch, open the item and edit its times) ----
+
+/** By whole days (keeps the time of day), or by a span of time. */
+type Move = { days: number } | { ms: number };
+
+const moveTime = (s: string, m: Move, allDay: boolean) => {
+  if ("ms" in m) return shift(s, m.ms, allDay);
+  const d = addDays(parseLocal(s), m.days);
+  return allDay || !s.includes("T") ? ymd(d) : ymdhm(d);
+};
+
+async function moveEvent(o: Occurrence, m: Move) {
+  const ev = o.event;
+  const input = {
+    title: ev.title, notes: ev.notes, location: ev.location, all_day: ev.all_day, rrule: ev.rrule, tz: ev.tz,
+    start: moveTime(ev.start, m, ev.all_day), end: ev.end ? moveTime(ev.end, m, ev.all_day) : null,
+  };
+  const before = { ...input, start: ev.start, end: ev.end };
+  if (ev.rrule && o.recurrence_id) {
+    const which = await chooseDialog("Move which events?", [
+      { value: "one", label: "Only this event" },
+      { value: "all", label: "Every event in the series", hint: "Moves them all by as much." },
+    ], "Move");
+    if (!which) return refresh();
+    if (which === "one") {
+      const rid = o.recurrence_id;
+      const len = ev.end ? ms(ev.end) - ms(ev.start) : null;
+      const end = len === null ? null : moveTime(shift(rid, len, ev.all_day), m, ev.all_day);
+      await attempt(() => api.eventEditOccurrence(ev.id, rid, { ...input, rrule: null, start: moveTime(rid, m, ev.all_day), end }));
+      return refresh();
+    }
+  }
+  if ((await attempt(() => api.eventUpdate(ev.id, input))) === undefined) return refresh();
+  toast(`Moved "${ev.title}".`, { label: "Undo", run: () => attempt(() => api.eventUpdate(ev.id, before)).then(refresh) });
+  return refresh();
+}
+
+async function moveTask(t: Task, field: "start" | "due", m: Move) {
+  const value = t[field];
+  if (!value) return;
+  const input = { ...taskToInput(t), [field]: moveTime(value, m, false) };
+  if ((await attempt(() => api.taskUpdate(t.id, input))) === undefined) return refresh();
+  toast(`Moved "${t.title}".`, { label: "Undo", run: () => attempt(() => api.taskUpdate(t.id, taskToInput(t))).then(refresh) });
+  return refresh();
+}
+
+const SNAP_MIN = 15;
+
+/**
+ * Let `el` be dragged to another day (any element with `data-day`), or, when
+ * `timed` gives its start, to another time in the day columns too. A drag
+ * that ends where it began does nothing, and the click after a drag doesn't
+ * open the item.
+ */
+function draggable(el: HTMLElement, from: Date, move: (m: Move) => Promise<unknown>, timed?: string) {
+  el.addEventListener("pointerdown", (down: PointerEvent) => {
+    if (down.button !== 0 || down.pointerType === "touch") return;
+    const startTop = el.offsetTop;
+    let dragging = false;
+    let target: { day: Date; minutes?: number } | null = null;
+    let lit: Element | null = null;
+    const grab = down.clientY - el.getBoundingClientRect().top;
+    const onMove = (e: PointerEvent) => {
+      if (!dragging && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 5) return;
+      if (!dragging) {
+        dragging = true;
+        el.classList.add("dragging");
+      }
+      const under = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n instanceof HTMLElement && n.dataset.day);
+      const cell = under as HTMLElement | undefined;
+      lit?.classList.remove("drop-target");
+      lit = null;
+      if (!cell) { target = null; return; }
+      const day = parseLocal(cell.dataset.day!);
+      if (timed && cell.classList.contains("day-col")) {
+        const y = e.clientY - cell.getBoundingClientRect().top - grab;
+        const minutes = Math.max(0, Math.min(1440 - SNAP_MIN, Math.round((y / HOUR_PX) * 60 / SNAP_MIN) * SNAP_MIN));
+        target = { day, minutes };
+        if (el.parentElement !== cell) cell.append(el);
+        el.style.top = `${(minutes / 60) * HOUR_PX}px`;
+        el.style.left = "2px";
+        el.style.width = "calc(100% - 4px)";
+      } else {
+        target = { day };
+        cell.classList.add("drop-target");
+        lit = cell;
+      }
+    };
+    const stop = () => {
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onCancel);
+    };
+    const onUp = async () => {
+      stop();
+      lit?.classList.remove("drop-target");
+      if (!dragging) return;
+      el.classList.remove("dragging");
+      // The click that follows the drag must not open the item.
+      const swallow = (c: Event) => { c.stopPropagation(); c.preventDefault(); };
+      addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => removeEventListener("click", swallow, { capture: true }), 0);
+      if (!target) return refresh();
+      const days = Math.round((startOfDay(target.day).getTime() - startOfDay(from).getTime()) / 86400000);
+      let m: Move;
+      if (target.minutes !== undefined && timed) {
+        const old = parseLocal(timed);
+        const now = new Date(target.day.getFullYear(), target.day.getMonth(), target.day.getDate(), 0, target.minutes);
+        const sameTime = now.getHours() === old.getHours() && now.getMinutes() === old.getMinutes();
+        // Whole days when only the day changed, so daylight-saving changes don't shift it.
+        m = sameTime ? { days } : { ms: now.getTime() - old.getTime() };
+      } else {
+        m = { days };
+      }
+      if (("days" in m && m.days === 0) || ("ms" in m && m.ms === 0)) {
+        el.style.top = `${startTop}px`;
+        return refresh();
+      }
+      await move(m);
+    };
+    const onCancel = () => {
+      stop();
+      lit?.classList.remove("drop-target");
+      if (dragging) refresh();
+    };
+    // On the window: the chip moves between day columns while it is dragged.
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onCancel);
+  });
+  return el;
+}
+
+/** An event's chip on `day`, draggable. A repeating event's chip only moves within its own occurrence. */
+function eventChip(o: Occurrence, day: Date, timed = false): HTMLElement {
+  return draggable(chip(o), day, (m) => moveEvent(o, m), timed ? o.start : undefined);
+}
+
+function taskChipOn(t: Task, day: Date, slot: TaskSlot, timed = false): HTMLElement {
+  const at = slot === "all-day" ? undefined : slot.start;
+  const field = slot === "all-day" ? "due" : slot.field;
+  return draggable(taskChip(t, at), day, (m) => moveTask(t, field, m), timed ? at : undefined);
 }
 
 function monthView(occ: Occurrence[], tasks: Task[]): HTMLElement {
@@ -238,14 +384,15 @@ function monthView(occ: Occurrence[], tasks: Task[]): HTMLElement {
     ...days.map((day) => {
       const key = ymd(day);
       const items = [
-        ...occ.filter((o) => onDay(o, day)).map(chip),
+        ...occ.filter((o) => onDay(o, day)).map((o) => eventChip(o, day)),
         ...tasks.flatMap((t) => {
           const slot = taskSlot(t, day);
-          return slot === null ? [] : [taskChip(t, slot === "all-day" ? undefined : slot.start)];
+          return slot === null ? [] : [taskChipOn(t, day, slot)];
         }),
       ];
       return h("div", {
         class: `cell${day.getMonth() !== cursor.getMonth() ? " other" : ""}${key === today ? " today" : ""}`,
+        "data-day": key,
         onclick: () => editEvent(null, day),
       },
         h("button", { class: "daynum", onclick: (e: Event) => { e.stopPropagation(); cursor = day; mode = "day"; refresh(); } }, String(day.getDate())),
@@ -296,9 +443,9 @@ function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
   );
   const allDay = h("div", { class: "grid-allday", style: `--days:${days.length}` },
     h("div", { class: "gutter-label" }, "all day"),
-    ...days.map((d) => h("div", { class: "allday-cell", onclick: () => editEvent(null, d) },
-      ...occ.filter((o) => o.event.all_day && onDay(o, d)).map(chip),
-      ...tasks.filter((t) => taskSlot(t, d) === "all-day").map((t) => taskChip(t)),
+    ...days.map((d) => h("div", { class: "allday-cell", "data-day": ymd(d), onclick: () => editEvent(null, d) },
+      ...occ.filter((o) => o.event.all_day && onDay(o, d)).map((o) => eventChip(o, d)),
+      ...tasks.filter((t) => taskSlot(t, d) === "all-day").map((t) => taskChipOn(t, d, "all-day")),
     )),
   );
   const hours = Array.from({ length: 24 }, (_, i) => i);
@@ -306,15 +453,16 @@ function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
     h("div", { class: "gutter" }, ...hours.map((hr) =>
       h("div", { class: "hour-label" }, hr === 0 ? "" : new Date(2000, 0, 1, hr).toLocaleTimeString(undefined, { hour: "numeric" })))),
     ...days.map((d) => {
-      const col = h("div", { class: "day-col", onclick: (e: Event) => {
+      const col = h("div", { class: "day-col", "data-day": ymd(d), onclick: (e: Event) => {
         const y = (e as MouseEvent).offsetY;
         editEvent(null, d, Math.floor(y / HOUR_PX));
       } });
       const timed = [
-        ...occ.filter((o) => !o.event.all_day && onDay(o, d)).map((o) => ({ start: o.start, end: o.end, el: () => chip(o) })),
+        ...occ.filter((o) => !o.event.all_day && onDay(o, d))
+          .map((o) => ({ start: o.start, end: o.end, el: () => eventChip(o, d, true) })),
         ...tasks.flatMap((t) => {
           const slot = taskSlot(t, d);
-          return slot && slot !== "all-day" ? [{ ...slot, el: () => taskChip(t, slot.start) }] : [];
+          return slot && slot !== "all-day" ? [{ ...slot, el: () => taskChipOn(t, d, slot, true) }] : [];
         }),
       ];
       for (const p of layout(timed, d)) {

@@ -243,6 +243,64 @@ test("Tasks with a start time take their place in the day grid", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+/** Drag `from` (a locator) with the mouse until its top-left is at (x, y) of the page. */
+async function drag(page, from, x, y) {
+  const b = await from.boundingBox();
+  await page.mouse.move(b.x + 10, b.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 20, b.y + 15, { steps: 3 });
+  await page.mouse.move(x + 10, y + 5, { steps: 8 });
+  await page.mouse.up();
+}
+
+test("Events and tasks can be dragged to a new time or day", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  // A task's start time, two hours later (snapped to 15 minutes).
+  const block = page.locator(".day-col .cal-item.timed", { hasText: "Write report" });
+  const b = await block.boundingBox();
+  await drag(page, block, b.x, b.y + 2 * 48 + 4);
+  await page.getByText('Moved "Write report".').waitFor();
+  const [upd] = await calls(page, "task_update");
+  assert(upd.args.id === "t2" && upd.args.input.start.endsWith("T16:00"), `task start: ${upd.args.input.start}`);
+  assert(upd.args.input.estimate_minutes === 90, "the rest of the task is kept");
+  await page.waitForTimeout(150);
+  assert((await page.locator("dialog[open]").count()) === 0, "a drag must not open the task");
+
+  // One occurrence of a repeating event, to another day at the same time.
+  await page.getByRole("button", { name: "Week", exact: true }).click();
+  const standup = page.locator(".day-col .cal-item.timed", { hasText: "Standup" });
+  const own = await standup.evaluate((el) => el.closest(".day-col").dataset.day);
+  const other = page.locator(`.day-col:not([data-day="${own}"])`).first();
+  const otherDay = await other.getAttribute("data-day");
+  const s = await standup.boundingBox();
+  const o = await other.boundingBox();
+  await drag(page, standup, o.x + 4, s.y);
+  await page.getByRole("heading", { name: "Move which events?" }).waitFor();
+  await page.getByRole("button", { name: "Move" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_edit_occurrence"));
+  const [edit] = await calls(page, "event_edit_occurrence");
+  assert(edit.args.input.start === `${otherDay}T09:00` && edit.args.input.end === `${otherDay}T09:30`,
+    `occurrence moved to ${edit.args.input.start}–${edit.args.input.end}`);
+  assert(edit.args.input.rrule === null, "a moved occurrence doesn't repeat");
+
+  // A task due on a day, to another day in the month view.
+  await page.getByRole("button", { name: "Month" }).click();
+  const chip = page.locator(".month .task-item", { hasText: "Water plants" });
+  const from = await chip.evaluate((el) => el.closest(".cell").dataset.day);
+  const cells = page.locator(".month .cell[data-day]");
+  const to = await cells.evaluateAll((els, f) => els.map((e) => e.dataset.day).find((d) => d !== f), from);
+  const c = await page.locator(`.month .cell[data-day="${to}"]`).boundingBox();
+  await drag(page, chip, c.x + 4, c.y + c.height - 20);
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "task_update").length === 2);
+  const due = (await calls(page, "task_update"))[1].args.input.due;
+  assert(due === to, `due moved to ${due}, wanted ${to}`);
+  await page.waitForTimeout(150);
+  assert((await page.locator("dialog[open]").count()) === 0, "a drag must not open anything");
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();
