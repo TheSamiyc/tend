@@ -185,6 +185,8 @@ export const api = {
   search: (query: string) => invoke<{ tasks: Task[]; events: CalEvent[] }>("search", { query }),
   tasksToday: (until: string) => invoke<Task[]>("tasks_today", { until }),
   tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
+  /** Due in the range, or with a start time in it. */
+  tasksOnCalendar: (from: string, to: string) => invoke<Task[]>("tasks_on_calendar", { from, to }),
   tags: () => invoke<string[]>("tags"),
   taskCreate: (input: TaskInput) => invoke<Task>("task_create", { input }),
   taskUpdate: (id: string, input: TaskInput) => invoke<Task>("task_update", { id, input }),

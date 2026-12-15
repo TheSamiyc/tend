@@ -229,6 +229,20 @@ test("Events can be exported as an .ics file", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("Tasks with a start time take their place in the day grid", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  const block = page.locator(".day-col .cal-item.timed", { hasText: "Write report" });
+  await block.waitFor();
+  const box = await block.evaluate((el) => ({ top: el.offsetTop, height: el.offsetHeight }));
+  assert(box.top === 14 * 48 && box.height === 72, `placed at ${box.top}px, ${box.height}px tall`);
+  assert(await page.locator(".allday-cell .task-item", { hasText: "Water plants" }).isVisible(), "due task in the all-day row");
+  await block.click();
+  await page.getByRole("heading", { name: "Edit task" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();

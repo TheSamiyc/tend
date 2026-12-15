@@ -209,12 +209,23 @@ function chip(o: Occurrence): HTMLElement {
   }, o.event.all_day ? "" : h("time", {}, timeLabel(o.start)), o.event.title);
 }
 
-function taskChip(t: Task): HTMLElement {
+function taskChip(t: Task, at?: string): HTMLElement {
   return h("button", {
     class: "cal-item task-item",
     title: t.title,
     onclick: (e: Event) => { e.stopPropagation(); editTask(t); },
-  }, "☐ ", t.title);
+  }, "☐ ", at ? h("time", {}, timeLabel(at)) : "", t.title);
+}
+
+/** Where a task goes on `day`: at its start time (a time set aside for it,
+ *  as long as its estimate), else on its due date (at the due time, if any). */
+function taskSlot(t: Task, day: Date): { start: string; end: string } | "all-day" | null {
+  const key = ymd(day);
+  const block = (start: string, minutes: number) =>
+    ({ start, end: ymdhm(new Date(parseLocal(start).getTime() + minutes * 60000)) });
+  if (t.start?.includes("T") && t.start.slice(0, 10) === key) return block(t.start, t.estimate_minutes ?? 30);
+  if (t.due?.slice(0, 10) !== key) return null;
+  return t.due.includes("T") ? block(t.due, 30) : "all-day";
 }
 
 function monthView(occ: Occurrence[], tasks: Task[]): HTMLElement {
@@ -228,7 +239,10 @@ function monthView(occ: Occurrence[], tasks: Task[]): HTMLElement {
       const key = ymd(day);
       const items = [
         ...occ.filter((o) => onDay(o, day)).map(chip),
-        ...tasks.filter((t) => t.due?.slice(0, 10) === key).map(taskChip),
+        ...tasks.flatMap((t) => {
+          const slot = taskSlot(t, day);
+          return slot === null ? [] : [taskChip(t, slot === "all-day" ? undefined : slot.start)];
+        }),
       ];
       return h("div", {
         class: `cell${day.getMonth() !== cursor.getMonth() ? " other" : ""}${key === today ? " today" : ""}`,
@@ -244,9 +258,9 @@ function monthView(occ: Occurrence[], tasks: Task[]): HTMLElement {
   );
 }
 
-/** Place timed events side by side when they overlap. */
-function layout(items: Occurrence[], day: Date) {
-  const placed: { o: Occurrence; top: number; height: number; lane: number; lanes: number }[] = [];
+/** Place timed events (and tasks) side by side when they overlap. */
+function layout<T extends { start: string; end: string }>(items: T[], day: Date) {
+  const placed: { o: T; top: number; height: number; lane: number; lanes: number }[] = [];
   const sorted = [...items].sort((a, b) => a.start.localeCompare(b.start));
   let group: typeof placed = [];
   let groupEnd = -1;
@@ -284,7 +298,7 @@ function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
     h("div", { class: "gutter-label" }, "all day"),
     ...days.map((d) => h("div", { class: "allday-cell", onclick: () => editEvent(null, d) },
       ...occ.filter((o) => o.event.all_day && onDay(o, d)).map(chip),
-      ...tasks.filter((t) => t.due?.slice(0, 10) === ymd(d)).map(taskChip),
+      ...tasks.filter((t) => taskSlot(t, d) === "all-day").map((t) => taskChip(t)),
     )),
   );
   const hours = Array.from({ length: 24 }, (_, i) => i);
@@ -296,9 +310,15 @@ function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
         const y = (e as MouseEvent).offsetY;
         editEvent(null, d, Math.floor(y / HOUR_PX));
       } });
-      const timed = occ.filter((o) => !o.event.all_day && onDay(o, d));
+      const timed = [
+        ...occ.filter((o) => !o.event.all_day && onDay(o, d)).map((o) => ({ start: o.start, end: o.end, el: () => chip(o) })),
+        ...tasks.flatMap((t) => {
+          const slot = taskSlot(t, d);
+          return slot && slot !== "all-day" ? [{ ...slot, el: () => taskChip(t, slot.start) }] : [];
+        }),
+      ];
       for (const p of layout(timed, d)) {
-        const el = chip(p.o);
+        const el = p.o.el();
         el.classList.add("timed");
         el.style.top = `${p.top}px`;
         el.style.height = `${p.height}px`;
@@ -358,7 +378,7 @@ export async function renderCalendar(main: HTMLElement) {
   const [from, to] = range();
   const [occ, tasks] = await Promise.all([
     api.eventsBetween(ymd(from), ymd(to)),
-    api.tasksDueBetween(ymd(from), ymd(to)),
+    api.tasksOnCalendar(ymd(from), ymd(to)),
   ]);
   const modeBtn = (m: Mode, label: string) =>
     h("button", { class: mode === m ? "active" : "", onclick: () => { mode = m; refresh(); } }, label);

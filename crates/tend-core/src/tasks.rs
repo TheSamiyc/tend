@@ -262,6 +262,18 @@ impl Store {
         self.query_tasks("completed_at IS NULL AND due IS NOT NULL AND due >= ?1 AND due < ?2", &[&from, &to])
     }
 
+    /// Open tasks for the calendar: due in `[from, to)`, or with a start time
+    /// (a time set aside to work on them) in it.
+    pub fn tasks_on_calendar(&self, from: &str, to: &str) -> Result<Vec<Task>> {
+        let from = format(parse(from)?, is_date_only(from));
+        let to = format(parse(to)?, is_date_only(to));
+        self.query_tasks(
+            "completed_at IS NULL AND ((due >= ?1 AND due < ?2) \
+             OR (start >= ?1 AND start < ?2 AND instr(start, 'T') > 0))",
+            &[&from, &to],
+        )
+    }
+
     /// Open tasks for the Today view: due, starting or at their deadline
     /// before `until` (overdue ones included).
     pub fn tasks_today(&self, until: &str) -> Result<Vec<Task>> {
@@ -629,6 +641,13 @@ mod tests {
         let mut today: Vec<_> = s.tasks_today("2026-12-16").unwrap().into_iter().map(|t| t.title).collect();
         today.sort();
         assert_eq!(today, vec!["Deadline today", "Due", "Started"]);
+        // The calendar shows due dates, and start times (not start dates).
+        t("Block", |i| i.start = Some("2026-12-15T14:00".into())).unwrap();
+        let mut cal: Vec<_> =
+            s.tasks_on_calendar("2026-12-15", "2026-12-16").unwrap().into_iter().map(|t| t.title).collect();
+        cal.sort();
+        assert_eq!(cal, vec!["Block", "Due"]);
+        assert!(s.tasks_on_calendar("2026-12-10", "2026-12-11").unwrap().is_empty());
         // Starting after the deadline or the due date makes no sense.
         assert!(t("x", |i| {
             i.start = Some("2026-12-20".into());

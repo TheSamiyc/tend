@@ -21,6 +21,11 @@
     tags: () => [],
     tasks_due_between: () => db.tasks,
     tasks_today: () => db.tasks,
+    // A task with time set aside for it today, 14:00 for 90 minutes.
+    tasks_on_calendar: () => [...db.tasks, {
+      id: "t2", list_id: null, parent_id: null, title: "Write report", notes: "", due: null, priority: 0, rrule: null,
+      completed_at: null, tags: [], created_at: "x", start: `${ymd}T14:00`, deadline: null, estimate_minutes: 90,
+    }],
     search: ({ query }) => ({
       tasks: db.tasks.filter((t) => t.title.toLowerCase().includes(query.toLowerCase())),
       events: query.toLowerCase().includes("dentist")

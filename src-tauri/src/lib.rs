@@ -151,6 +151,11 @@ fn tasks_today(state: State<AppState>, until: String) -> Res<Vec<Task>> {
 }
 
 #[tauri::command]
+fn tasks_on_calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<Task>> {
+    state.store.lock().unwrap().tasks_on_calendar(&from, &to)
+}
+
+#[tauri::command]
 fn tasks_due_between(state: State<AppState>, from: String, to: String) -> Res<Vec<Task>> {
     state.store.lock().unwrap().tasks_due_between(&from, &to)
 }
@@ -578,6 +583,7 @@ pub fn run() {
             tasks,
             tasks_with_tag,
             tasks_due_between,
+            tasks_on_calendar,
             tasks_today,
             search,
             tags,
