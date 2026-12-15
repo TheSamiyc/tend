@@ -2,6 +2,7 @@
 //! the same logic can be reused by the MCP server and by tests.
 
 mod addons;
+mod keys;
 mod reminders;
 mod settings;
 mod sync;
@@ -243,6 +244,30 @@ fn sync_disable(state: State<AppState>, id: String, remove_copy: bool) -> Res<Pr
     state.profiles.lock().unwrap().disable_sync(&id, remove_copy)
 }
 
+#[derive(Serialize)]
+struct SyncInfo {
+    /// Where this device keeps the profile's sync key.
+    key_store: String,
+    this_device: String,
+    history: Vec<tend_core::SyncRun>,
+    devices: Vec<tend_core::SyncDevice>,
+    conflicts: Vec<tend_core::SyncConflict>,
+}
+
+/// Sync history, other devices and recent conflicts for a profile.
+#[tauri::command]
+fn sync_info(state: State<AppState>, id: String) -> Res<SyncInfo> {
+    let mgr = state.profiles.lock().unwrap();
+    let store = mgr.open_store(&id)?;
+    Ok(SyncInfo {
+        key_store: mgr.key_store_name().to_string(),
+        this_device: sync::device_name(),
+        history: store.sync_history(10)?,
+        devices: store.sync_devices()?,
+        conflicts: store.sync_conflicts(20)?,
+    })
+}
+
 #[tauri::command]
 async fn sync_now(app: tauri::AppHandle) -> Vec<sync::SyncError> {
     tauri::async_runtime::spawn_blocking(move || sync::sync_all(&app)).await.unwrap_or_default()
@@ -388,7 +413,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let mgr = ProfileManager::open(&dir)?;
+            let mut mgr = ProfileManager::open(&dir)?;
+            keys::attach(&mut mgr);
             let store = mgr.open_store(&mgr.active()?.id)?;
             let settings = settings::load(&dir);
             app.manage(AppState {
@@ -457,6 +483,7 @@ pub fn run() {
             sync_enable,
             sync_join,
             sync_disable,
+            sync_info,
             sync_now,
             settings_get,
             settings_set,

@@ -40,7 +40,10 @@ pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
         let mut jobs = Vec::new();
         for p in mgr.list() {
             match mgr.sync_job(&p.id) {
-                Ok(Some(job)) => jobs.push((p.name.clone(), job)),
+                Ok(Some(mut job)) => {
+                    job.device_name = device_name();
+                    jobs.push((p.name.clone(), job))
+                }
                 Ok(None) => {}
                 Err(e) => errors.push(SyncError { profile: p.name.clone(), message: e.to_string() }),
             }
@@ -75,6 +78,18 @@ pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
     }
     let _ = app.emit("sync-status", errors.clone());
     errors
+}
+
+/// What other devices call this one in their device list.
+pub fn device_name() -> String {
+    if cfg!(target_os = "android") {
+        return "Android phone".into();
+    }
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 pub fn start(app: AppHandle, changes: Receiver<()>) {

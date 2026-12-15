@@ -25,7 +25,7 @@ pub fn time_parse(s: &str) -> Result<chrono::NaiveDateTime> {
 pub use error::{Error, Result};
 pub use events::{Event, EventInput, Occurrence};
 pub use ics::ImportSummary;
-pub use profiles::{Profile, ProfileManager, SyncJob, SyncMode};
+pub use profiles::{KeyStore, Profile, ProfileManager, SyncJob, SyncMode};
 pub use reminders::{split_gap, Reminder, ReminderSettings};
 pub use store::Store;
 pub use sync::{SyncConflict, SyncDevice, SyncReport, SyncRun};

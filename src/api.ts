@@ -3,6 +3,42 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type SyncMode = "local" | "synced";
 
+export interface SyncRun {
+  at: string;
+  pulled: number;
+  devices: number;
+  published: boolean;
+  conflicts: number;
+  problems: string[];
+  error: string | null;
+}
+
+export interface SyncDevice {
+  id: string;
+  name: string;
+  written_at: string;
+  merged_at: string;
+  format: number;
+}
+
+export interface SyncConflict {
+  at: string;
+  kind: "list" | "task" | "event";
+  item_id: string;
+  title: string;
+  field: string;
+  kept: string;
+  lost: string;
+}
+
+export interface SyncInfo {
+  key_store: string;
+  this_device: string;
+  history: SyncRun[];
+  devices: SyncDevice[];
+  conflicts: SyncConflict[];
+}
+
 export interface Profile {
   id: string;
   name: string;
@@ -101,6 +137,7 @@ export const api = {
   syncJoin: (folder: string, password: string) => invoke<ProfilesView>("sync_join", { folder, password }),
   syncDisable: (id: string, removeCopy: boolean) => invoke<Profile>("sync_disable", { id, removeCopy }),
   syncNow: () => invoke<SyncError[]>("sync_now"),
+  syncInfo: (id: string) => invoke<SyncInfo>("sync_info", { id }),
 
   settingsGet: () => invoke<Settings>("settings_get"),
   settingsSet: (settings: Settings) => invoke<Settings>("settings_set", { settings }),

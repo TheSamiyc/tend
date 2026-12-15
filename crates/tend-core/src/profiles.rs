@@ -79,12 +79,27 @@ pub struct SyncJob {
     folder: PathBuf,
     key: SyncKey,
     device_id: String,
+    /// Shown to other devices in their device list.
+    pub device_name: String,
 }
 
 impl SyncJob {
     pub fn run(&self) -> Result<SyncReport> {
-        Store::open(&self.db_path)?.sync_folder(&self.folder, &self.key, &self.device_id)
+        Store::open(&self.db_path)?.sync_folder_named(&self.folder, &self.key, &self.device_id, &self.device_name)
     }
+}
+
+/// A place on this device to keep sync keys, such as Windows Credential
+/// Manager or the Android Keystore. Without one, keys are kept in files
+/// (`keys/<profile>.key`).
+pub trait KeyStore: Send + Sync {
+    /// What to call it in messages, e.g. "Windows Credential Manager".
+    fn name(&self) -> &str;
+    /// The secret saved for `profile_id`, if any.
+    fn get(&self, profile_id: &str) -> std::result::Result<Option<String>, String>;
+    fn set(&self, profile_id: &str, secret: &str) -> std::result::Result<(), String>;
+    /// Remove it; removing one that isn't there is not an error.
+    fn delete(&self, profile_id: &str) -> std::result::Result<(), String>;
 }
 
 /// Keeps the list of profiles in `profiles.json` and one database per profile
@@ -92,6 +107,7 @@ impl SyncJob {
 pub struct ProfileManager {
     root: PathBuf,
     registry: Registry,
+    keys: Option<Box<dyn KeyStore>>,
 }
 
 impl ProfileManager {
@@ -103,7 +119,7 @@ impl ProfileManager {
         let path = root.join("profiles.json");
         let registry =
             if path.exists() { serde_json::from_str(&fs::read_to_string(&path)?)? } else { Registry::default() };
-        let mut mgr = Self { root, registry };
+        let mut mgr = Self { root, registry, keys: None };
         mgr.purge_deleted(chrono::Utc::now());
         if mgr.registry.device_id.is_none() {
             mgr.registry.device_id = Some(uuid::Uuid::new_v4().to_string());
@@ -132,7 +148,7 @@ impl ProfileManager {
         if registry.profiles.is_empty() {
             return Err(Error::NotFound("tend has no profiles yet".into()));
         }
-        Ok(Self { root, registry })
+        Ok(Self { root, registry, keys: None })
     }
 
     fn save(&self) -> Result<()> {
@@ -256,26 +272,97 @@ impl ProfileManager {
         self.registry.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| Error::NotFound(format!("profile {id}")))
     }
 
+    /// Keep sync keys in `store` from now on, moving any key files into it.
+    /// A key file is deleted only once the store gives the same key back;
+    /// one that can't be moved stays and keeps working. Returns what went
+    /// wrong, if anything, for the log.
+    pub fn use_key_store(&mut self, store: Box<dyn KeyStore>) -> Vec<String> {
+        let mut problems = Vec::new();
+        if let Ok(entries) = fs::read_dir(self.root.join("keys")) {
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|x| x.to_str()) != Some("key") {
+                    continue;
+                }
+                let Some(id) = path.file_stem().and_then(|x| x.to_str()).map(str::to_string) else { continue };
+                let moved = fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|hex| SyncKey::from_hex(hex.trim()).map(|_| hex).map_err(|e| e.to_string()))
+                    .and_then(|hex| {
+                        store.set(&id, hex.trim())?;
+                        match store.get(&id)? {
+                            Some(back) if back == hex.trim() => Ok(()),
+                            _ => Err("the key read back differently".to_string()),
+                        }
+                    })
+                    .and_then(|()| fs::remove_file(&path).map_err(|e| e.to_string()));
+                if let Err(e) = moved {
+                    problems.push(format!("sync key for profile {id} stays in a file: {e}"));
+                }
+            }
+            let _ = fs::remove_dir(self.root.join("keys")); // only if now empty
+        }
+        self.keys = Some(store);
+        problems
+    }
+
+    /// Where sync keys are kept, for messages.
+    pub fn key_store_name(&self) -> &str {
+        self.keys.as_ref().map(|k| k.name()).unwrap_or("a file in tend's data folder")
+    }
+
     fn store_key(&self, id: &str, key: &SyncKey) -> Result<()> {
+        if let Some(store) = &self.keys {
+            return store
+                .set(id, &key.to_hex())
+                .map_err(|e| Error::Invalid(format!("couldn't save the sync key in {}: {e}", store.name())));
+        }
         fs::create_dir_all(self.root.join("keys"))?;
         fs::write(self.key_path(id), key.to_hex())?;
         Ok(())
     }
 
+    fn remove_key(&self, id: &str) -> Result<()> {
+        if let Some(store) = &self.keys {
+            store
+                .delete(id)
+                .map_err(|e| Error::Invalid(format!("couldn't remove the sync key from {}: {e}", store.name())))?;
+        }
+        let kp = self.key_path(id);
+        if kp.exists() {
+            fs::remove_file(kp)?;
+        }
+        Ok(())
+    }
+
     /// The profile's sync key, kept on this device so sync runs without asking.
+    /// `None` if there is none or it can't be read: sync then asks for the
+    /// password again, which recreates it.
     pub fn sync_key(&self, id: &str) -> Result<Option<SyncKey>> {
+        if let Some(store) = &self.keys {
+            if let Ok(Some(hex)) = store.get(id) {
+                if let Ok(key) = SyncKey::from_hex(hex.trim()) {
+                    return Ok(Some(key));
+                }
+            }
+        }
+        // A key file: no key store, or one that couldn't be moved into it.
         let p = self.key_path(id);
         if !p.exists() {
             return Ok(None);
         }
-        Ok(Some(SyncKey::from_hex(&fs::read_to_string(p)?)?))
+        Ok(Some(SyncKey::from_hex(fs::read_to_string(p)?.trim())?))
     }
 
     /// Start syncing an existing profile through a new folder inside `parent`.
     pub fn enable_sync(&mut self, id: &str, parent: &Path, password: &str) -> Result<Profile> {
         let name = self.get(id)?.name.clone();
         let (folder, info, key) = sync::create_folder(parent, &name, password)?;
-        self.store_key(id, &key)?;
+        if let Err(e) = self.store_key(id, &key) {
+            // The folder was made a moment ago and holds nothing yet.
+            let _ = fs::remove_dir_all(&folder);
+            return Err(e);
+        }
         let slot = self.slot(id)?;
         slot.sync = SyncMode::Synced;
         slot.sync_folder = Some(folder.to_string_lossy().into_owned());
@@ -311,10 +398,7 @@ impl ProfileManager {
                 sync::remove_device(Path::new(f), &device)?;
             }
         }
-        let kp = self.key_path(id);
-        if kp.exists() {
-            fs::remove_file(kp)?;
-        }
+        self.remove_key(id)?;
         let slot = self.slot(id)?;
         slot.sync = SyncMode::Local;
         slot.sync_folder = None;
@@ -348,6 +432,7 @@ impl ProfileManager {
             folder: PathBuf::from(folder),
             key,
             device_id: self.device_id().to_string(),
+            device_name: String::new(),
         }))
     }
 
@@ -395,10 +480,7 @@ impl ProfileManager {
         }
         self.save()?;
         // The sync key is not kept: the password unlocks the folder again.
-        let kp = self.key_path(id);
-        if kp.exists() {
-            fs::remove_file(kp)?;
-        }
+        self.remove_key(id)?;
         Ok(())
     }
 
@@ -466,6 +548,88 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.join("devices")).unwrap().count(), 1);
         // The data stays on the device.
         assert_eq!(b.open_store(&pb.id).unwrap().tasks(None, true).unwrap().len(), 1);
+    }
+
+    /// A key store in memory; `broken` makes every call fail.
+    #[derive(Default, Clone)]
+    struct MemKeys {
+        map: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+        broken: bool,
+    }
+
+    impl KeyStore for MemKeys {
+        fn name(&self) -> &str {
+            "the test store"
+        }
+        fn get(&self, id: &str) -> std::result::Result<Option<String>, String> {
+            if self.broken {
+                return Err("locked".into());
+            }
+            Ok(self.map.lock().unwrap().get(id).cloned())
+        }
+        fn set(&self, id: &str, secret: &str) -> std::result::Result<(), String> {
+            if self.broken {
+                return Err("locked".into());
+            }
+            self.map.lock().unwrap().insert(id.into(), secret.into());
+            Ok(())
+        }
+        fn delete(&self, id: &str) -> std::result::Result<(), String> {
+            if self.broken {
+                return Err("locked".into());
+            }
+            self.map.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sync_keys_move_into_the_key_store() {
+        let sync_dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ProfileManager::open(dir.path()).unwrap();
+        let id = mgr.active().unwrap().id.clone();
+        mgr.enable_sync(&id, sync_dir.path(), "correct horse").unwrap();
+        let key = mgr.sync_key(&id).unwrap().unwrap().to_hex();
+        assert!(mgr.key_path(&id).exists());
+
+        // Next start, with a key store: the file moves into it and is gone.
+        let keys = MemKeys::default();
+        let mut mgr = ProfileManager::open(dir.path()).unwrap();
+        assert!(mgr.use_key_store(Box::new(keys.clone())).is_empty());
+        assert!(!mgr.key_path(&id).exists() && !dir.path().join("keys").exists());
+        assert_eq!(keys.map.lock().unwrap().get(&id), Some(&key));
+        assert_eq!(mgr.sync_key(&id).unwrap().unwrap().to_hex(), key);
+        assert!(mgr.sync_profile(&id).unwrap().is_some());
+
+        // Stopping sync removes it from the store too.
+        mgr.disable_sync(&id, false).unwrap();
+        assert!(keys.map.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_broken_key_store_never_loses_a_key() {
+        let sync_dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ProfileManager::open(dir.path()).unwrap();
+        let id = mgr.active().unwrap().id.clone();
+        mgr.enable_sync(&id, sync_dir.path(), "correct horse").unwrap();
+
+        // The file stays, and sync keeps working from it.
+        let mut mgr = ProfileManager::open(dir.path()).unwrap();
+        let problems = mgr.use_key_store(Box::new(MemKeys { broken: true, ..Default::default() }));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(mgr.key_path(&id).exists());
+        assert!(mgr.sync_profile(&id).unwrap().is_some());
+
+        // Setting up sync with it fails plainly instead of saving nothing.
+        let other = mgr.create("Work", SyncMode::Local).unwrap();
+        let err = mgr.enable_sync(&other.id, sync_dir.path(), "correct horse").unwrap_err().to_string();
+        assert!(err.contains("the test store"), "{err}");
+        assert_eq!(mgr.get(&other.id).unwrap().sync, SyncMode::Local);
+        // ...and leaves no half-made folder behind.
+        let left: Vec<_> = fs::read_dir(sync_dir.path()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1);
     }
 
     #[test]

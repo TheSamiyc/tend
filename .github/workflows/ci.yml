@@ -50,6 +50,8 @@ jobs:
       - run: npm ci
       # Test builds skip the signed update files (those are made by release.yml).
       - run: npx tauri build --config src-tauri/tauri.ci.conf.json
+      # Windows-only code, such as sync keys in Credential Manager.
+      - run: cargo test -p tend
       - uses: actions/upload-artifact@v4
         with:
           name: tend-windows-installer

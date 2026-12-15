@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, List, Profile, ProfilesView, SyncError } from "./api";
 import { attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, toast } from "./dom";
-import { disableSync, enableSync, joinSync, lastSynced } from "./sync";
+import { disableSync, enableSync, joinSync, lastSynced, syncDetails } from "./sync";
 import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
 import { renderTasks, TaskFilter } from "./tasks";
@@ -142,6 +142,7 @@ function syncSection(p: Profile): HTMLElement {
               const errs = await attempt(() => api.syncNow());
               if (errs) { state.syncErrors = errs; toast(errs.length ? errs[0].message : "Synced."); await refresh(); }
             } }, "Sync now"),
+            h("button", { type: "button", class: "ghost", onclick: () => syncDetails(p) }, "Details…"),
             h("button", { type: "button", class: "ghost", onclick: closeAnd(() => disableSync(p)) }, "Stop syncing…"),
           ))
       : h("div", {},
