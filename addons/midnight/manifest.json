@@ -1,0 +1,8 @@
+{
+  "id": "midnight",
+  "name": "Midnight theme",
+  "version": "1.0.0",
+  "description": "A deep blue dark theme. Shows how a theme addon overrides tend's color variables.",
+  "author": "tend",
+  "styles": "theme.css"
+}

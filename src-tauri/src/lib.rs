@@ -1,6 +1,7 @@
 //! The desktop and mobile shell. It only forwards calls to `tend-core`, so
 //! the same logic can be reused by the MCP server and by tests.
 
+mod addons;
 mod reminders;
 mod settings;
 mod sync;
@@ -433,6 +434,14 @@ pub fn run() {
             app_version,
             updates::update_check,
             updates::update_install,
+            addons::addons_list,
+            addons::addon_install,
+            addons::addon_install_sample,
+            addons::addon_remove,
+            addons::addon_set,
+            addons::addon_file,
+            addons::addon_notify,
+            addons::addon_fetch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tend");

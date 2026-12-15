@@ -2,11 +2,13 @@ import { listen } from "@tauri-apps/api/event";
 import { api, List, Profile, ProfilesView, SyncError } from "./api";
 import { attempt, dialog, field, h, isPhone, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced } from "./sync";
+import { addonViews, notifyAddons, showAddon, syncAddons } from "./addons";
+import { manageAddons } from "./addon-settings";
 import { renderTasks, TaskFilter } from "./tasks";
 import { renderCalendar } from "./calendar";
 import { startUpdateChecks, updatesSection } from "./updates";
 
-export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" };
+export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "addon"; id: string };
 
 const state: {
   profiles: ProfilesView | null; lists: List[]; tags: string[]; view: View; navOpen: boolean; syncErrors: SyncError[];
@@ -25,9 +27,18 @@ export function lists() {
   return state.lists;
 }
 
+let addonsProfile: string | null = null;
+
+/** Restart addons for the open profile (after switching, or changing addon settings). */
+export async function reloadAddons() {
+  addonsProfile = state.profiles?.active ?? null;
+  await attempt(() => syncAddons(() => render()));
+}
+
 /** Reload everything from the active profile and redraw. */
 export async function refresh() {
   const [profiles, lists, tags] = await Promise.all([api.profiles(), api.lists(), api.tags()]);
+  const switched = profiles.active !== addonsProfile;
   state.profiles = profiles;
   state.lists = lists;
   state.tags = tags;
@@ -38,6 +49,11 @@ export async function refresh() {
       state.view = { kind: "tasks", filter: { kind: "today" } };
     }
   }
+  if (switched) {
+    if (state.view.kind === "addon") state.view = { kind: "tasks", filter: { kind: "today" } };
+    await reloadAddons();
+  }
+  notifyAddons();
   await render();
 }
 
@@ -85,6 +101,9 @@ async function settingsDialog() {
     isPhone ? null : h("h3", {}, "App"),
     isPhone ? null : check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
     isPhone ? null : check("autostart", s.autostart, "Start tend when you sign in"),
+    h("h3", {}, "Addons"),
+    h("p", { class: "hint" }, "Add features, themes and connections to other apps. Each profile chooses its own addons."),
+    h("button", { type: "button", class: "ghost", onclick: () => manageAddons() }, "Manage addons…"),
     ...updates,
     ...(snippet ? claudeSection(snippet) : []),
   ].filter(Boolean) as Node[]);
@@ -232,6 +251,9 @@ function sidebar(): HTMLElement {
     h("nav", {}, ...state.lists.map((l) => nav(l.name, isTasks("list", l.id), () => go({ kind: "tasks", filter: { kind: "list", id: l.id } })))),
     state.tags.length ? h("div", { class: "nav-heading" }, h("span", {}, "Tags")) : null,
     h("nav", { class: "tags" }, ...state.tags.map((t) => nav(`#${t}`, isTasks("tag", t), () => go({ kind: "tasks", filter: { kind: "tag", tag: t } })))),
+    addonViews().length ? h("div", { class: "nav-heading" }, h("span", {}, "Addons")) : null,
+    h("nav", {}, ...addonViews().map((a) =>
+      nav(a.title, v.kind === "addon" && v.id === a.addonId, () => go({ kind: "addon", id: a.addonId })))),
     h("div", { class: "spacer" }),
     state.syncErrors.length
       ? h("p", { class: "sync-error", title: state.syncErrors.map((e) => `${e.profile}: ${e.message}`).join("\n") },
@@ -248,14 +270,17 @@ async function render() {
   const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
   app.replaceChildren(sidebar(), scrim ?? "", h("div", { class: "content" }, h("div", { class: "topbar" }, menu), main));
   document.documentElement.style.setProperty("--accent", activeProfile()?.color ?? "#6b8afd");
-  if (state.view.kind === "calendar") await renderCalendar(main);
-  else await renderTasks(main, state.view.filter);
+  const v = state.view;
+  showAddon(v.kind === "addon" ? v.id : null);
+  if (v.kind === "calendar") await renderCalendar(main);
+  else if (v.kind === "tasks") await renderTasks(main, v.filter);
 }
 
 attempt(refresh);
 startUpdateChecks();
 // Another device's edits arrived for the open profile.
 listen("data-changed", () => attempt(refresh));
+addEventListener("tend-data-changed", () => attempt(refresh));
 listen<SyncError[]>("sync-status", (e) => {
   const had = state.syncErrors.length;
   state.syncErrors = e.payload;

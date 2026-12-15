@@ -4,9 +4,11 @@
 
 | Path | What it is |
 | --- | --- |
-| `crates/tend-core` | All data logic: profiles, tasks, events, repeat rules, `.ics` import. Plain Rust with tests, no UI. The MCP server (step 3) will reuse it. |
+| `crates/tend-core` | All data logic: profiles, tasks, events, repeat rules, `.ics` import. Plain Rust with tests, no UI. The MCP server reuses it. |
 | `src-tauri` | The app shell. Each command just forwards to `tend-core`. |
 | `src` | The interface: TypeScript, no framework. `api.ts` lists every command. |
+| `crates/tend-mcp` | The MCP server for Claude, run as `tend --mcp`. |
+| `addons` | Sample addons, bundled into the app so they can be installed from Settings. |
 
 ## Data
 
@@ -89,6 +91,25 @@ if they don't exist. The server reads the same data folder as the app
 edits within two seconds and refreshes.
 
 For development: `cargo run -p tend-mcp -- --data-dir <folder>`.
+
+## Addons
+
+How to write one is in [ADDONS.md](ADDONS.md). How it works inside:
+
+- `tend-core/src/addons.rs` validates manifests and copies addon folders into
+  `<data>/addons/<id>/`. Each profile's on/off switch and granted permissions
+  live in `profiles.json` under that profile's `addons`.
+- `src/addons.ts` starts each enabled script in an
+  `<iframe sandbox="allow-scripts allow-forms">` with its own CSP
+  (`default-src 'none'`), so a script has a null origin, can't reach tend's
+  window or Tauri, and can't load anything from the network. It talks to tend
+  only by `postMessage`; the host checks the permission for every call before
+  forwarding it to the normal commands.
+- `notifications` and `network` go through `addon_notify` and `addon_fetch`
+  in `src-tauri/src/addons.rs`, which check the profile's grant again on the
+  Rust side. `addon_fetch` uses the OS certificate store on desktop.
+- Theme CSS is injected into tend's own page as a `<style>`, so it can
+  restyle anything but can't run code.
 
 ## Releases and updates
 

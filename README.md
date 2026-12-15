@@ -15,7 +15,11 @@ Built with [Tauri 2](https://tauri.app) and TypeScript. Your data lives in a SQL
 
 ## Status
 
-Early planning. See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
+All four steps of the first version are in: tasks and calendar with profiles,
+reminders, encrypted folder sync, Android, Claude through MCP, and basic addon
+support. See [docs/PLAN.md](docs/PLAN.md) for the roadmap,
+[docs/DEVELOPING.md](docs/DEVELOPING.md) to build it, and
+[docs/ADDONS.md](docs/ADDONS.md) to write an addon.
 
 ## License
 

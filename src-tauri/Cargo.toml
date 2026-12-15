@@ -21,6 +21,7 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
+ureq = "3"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 time = "0.3"
@@ -29,3 +30,5 @@ time = "0.3"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
+# Use the OS certificate store for addon requests (works behind company proxies).
+ureq = { version = "3", features = ["platform-verifier"] }
