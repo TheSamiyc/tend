@@ -34,3 +34,6 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 # Use the OS certificate store for addon requests (works behind company proxies).
 ureq = { version = "3", features = ["platform-verifier"] }
+
+[dev-dependencies]
+tempfile = "3"

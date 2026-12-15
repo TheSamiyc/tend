@@ -33,6 +33,23 @@ impl ReminderSettings {
     }
 }
 
+/// Split the time since the last reminder check. If more than `max` has
+/// passed (the computer slept), returns the older part, whose reminders
+/// should be summed up in one notice rather than replayed one by one, and
+/// the start of the part to check normally.
+pub fn split_gap(
+    since: NaiveDateTime,
+    now: NaiveDateTime,
+    max: Duration,
+) -> (Option<(NaiveDateTime, NaiveDateTime)>, NaiveDateTime) {
+    if now - since > max {
+        let cut = now - max;
+        (Some((since, cut)), cut)
+    } else {
+        (None, since)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Reminder {
     /// Unique per item and date, so a repeating item reminds again next time.
@@ -117,13 +134,9 @@ impl Store {
     }
 
     pub fn mark_notified(&self, key: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO notified (key, at) VALUES (?1, ?2)",
-            params![key, now_stamp()],
-        )?;
+        self.conn.execute("INSERT OR IGNORE INTO notified (key, at) VALUES (?1, ?2)", params![key, now_stamp()])?;
         // Keep the table small: forget entries older than 60 days.
-        let cutoff = (chrono::Utc::now() - Duration::days(60))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let cutoff = (chrono::Utc::now() - Duration::days(60)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute("DELETE FROM notified WHERE at < ?1", [cutoff])?;
         Ok(())
     }
@@ -139,11 +152,27 @@ mod tests {
     }
 
     #[test]
+    fn long_gaps_are_split() {
+        let max = Duration::minutes(10);
+        assert_eq!(split_gap(t("2026-12-14T09:00"), t("2026-12-14T09:01"), max), (None, t("2026-12-14T09:00")));
+        assert_eq!(
+            split_gap(t("2026-12-14T01:00"), t("2026-12-14T09:00"), max),
+            (Some((t("2026-12-14T01:00"), t("2026-12-14T08:50"))), t("2026-12-14T08:50"))
+        );
+    }
+
+    #[test]
     fn tasks_and_events_fire_once() {
         let s = Store::open_in_memory().unwrap();
         let cfg = ReminderSettings::default();
-        s.create_task(TaskInput { title: "Call bank".into(), due: Some("2026-12-14T14:00".into()), ..Default::default() }).unwrap();
-        s.create_task(TaskInput { title: "Bins".into(), due: Some("2026-12-14".into()), ..Default::default() }).unwrap();
+        s.create_task(TaskInput {
+            title: "Call bank".into(),
+            due: Some("2026-12-14T14:00".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        s.create_task(TaskInput { title: "Bins".into(), due: Some("2026-12-14".into()), ..Default::default() })
+            .unwrap();
         s.create_event(EventInput {
             title: "Dentist".into(),
             location: "Main St".into(),
@@ -151,7 +180,13 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        s.create_event(EventInput { title: "Trip".into(), start: "2026-12-15".into(), all_day: true, ..Default::default() }).unwrap();
+        s.create_event(EventInput {
+            title: "Trip".into(),
+            start: "2026-12-15".into(),
+            all_day: true,
+            ..Default::default()
+        })
+        .unwrap();
 
         let got = s.due_reminders(&cfg, t("2026-12-14T08:00"), t("2026-12-14T14:45")).unwrap();
         let titles: Vec<_> = got.iter().map(|r| r.title.as_str()).collect();
@@ -162,7 +197,11 @@ mod tests {
         assert_eq!(got[0].title, "Dentist");
         assert_eq!(got[0].body, "Starts at 3:00 PM · Main St");
         s.mark_notified(&got[0].key).unwrap();
-        assert!(s.due_reminders(&cfg, t("2026-12-14T14:00"), t("2026-12-14T15:00")).unwrap().iter().all(|r| r.title != "Dentist"));
+        assert!(s
+            .due_reminders(&cfg, t("2026-12-14T14:00"), t("2026-12-14T15:00"))
+            .unwrap()
+            .iter()
+            .all(|r| r.title != "Dentist"));
 
         let got = s.due_reminders(&cfg, t("2026-12-15T08:59"), t("2026-12-15T09:00")).unwrap();
         assert_eq!(got.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), vec!["Trip"]);

@@ -128,6 +128,9 @@ export const api = {
   taskComplete: (id: string) => invoke<Task>("task_complete", { id }),
   taskReopen: (id: string) => invoke<Task>("task_reopen", { id }),
   taskDelete: (id: string) => invoke<void>("task_delete", { id }),
+  taskRestore: (id: string) => invoke<Task>("task_restore", { id }),
+  listRestore: (id: string) => invoke<List>("list_restore", { id }),
+  eventRestore: (id: string) => invoke<CalEvent>("event_restore", { id }),
 
   eventsBetween: (from: string, to: string) => invoke<Occurrence[]>("events_between", { from, to }),
   eventCreate: (input: EventInput) => invoke<CalEvent>("event_create", { input }),

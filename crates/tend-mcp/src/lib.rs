@@ -58,12 +58,15 @@ impl Server {
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
                 let version = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] };
-                reply(id, json!({
-                    "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": "tend", "title": "tend planner", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "tend is the user's local planner: tasks (with lists, tags, priorities, subtasks, repeats) and a calendar, split into profiles. Use list_profiles first if unsure which profile to use; tools default to the profile open in the app. Dates are local wall-clock: YYYY-MM-DD or YYYY-MM-DDTHH:MM. Repeats use iCalendar RRULE text such as FREQ=WEEKLY;BYDAY=MO."
-                }))
+                reply(
+                    id,
+                    json!({
+                        "protocolVersion": version,
+                        "capabilities": { "tools": { "listChanged": false } },
+                        "serverInfo": { "name": "tend", "title": "tend planner", "version": env!("CARGO_PKG_VERSION") },
+                        "instructions": "tend is the user's local planner: tasks (with lists, tags, priorities, subtasks, repeats) and a calendar, split into profiles. Use list_profiles first if unsure which profile to use; tools default to the profile open in the app. Dates are local wall-clock: YYYY-MM-DD or YYYY-MM-DDTHH:MM. Repeats use iCalendar RRULE text such as FREQ=WEEKLY;BYDAY=MO."
+                    }),
+                )
             }
             "ping" => reply(id, json!({})),
             "tools/list" => reply(id, json!({ "tools": tools::definitions() })),
@@ -71,16 +74,22 @@ impl Server {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 match self.call(name, &args) {
-                    Ok(v) => reply(id, json!({
-                        "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap() }],
-                        "structuredContent": { "result": v },
-                        "isError": false
-                    })),
+                    Ok(v) => reply(
+                        id,
+                        json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap() }],
+                            "structuredContent": { "result": v },
+                            "isError": false
+                        }),
+                    ),
                     // Tool errors go back to Claude as results so it can correct itself.
-                    Err(e) => reply(id, json!({
-                        "content": [{ "type": "text", "text": e }],
-                        "isError": true
-                    })),
+                    Err(e) => reply(
+                        id,
+                        json!({
+                            "content": [{ "type": "text", "text": e }],
+                            "isError": true
+                        }),
+                    ),
                 }
             }
             _ => error(id, -32601, &format!("method not found: {method}")),
@@ -101,7 +110,7 @@ pub fn run_stdio(data_dir: PathBuf) -> std::io::Result<()> {
         let answer = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
                 let answers: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
-                (!answers.is_empty()).then(|| Value::Array(answers))
+                (!answers.is_empty()).then_some(Value::Array(answers))
             }
             Ok(msg) => server.handle(&msg),
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),

@@ -2,7 +2,7 @@
 // with a permission prompt.
 import { open } from "@tauri-apps/plugin-dialog";
 import { addonApi, AddonsView, Manifest } from "./addons";
-import { attempt, dialog, h, toast } from "./dom";
+import { attempt, closeDialogOf, confirmDialog, dialog, h, toast } from "./dom";
 import { reloadAddons } from "./main";
 
 /** Ask which of an addon's permissions to allow. Null if cancelled. */
@@ -35,9 +35,9 @@ export async function manageAddons() {
 function addonsDialog(view: AddonsView): Promise<(() => Promise<void>) | null> {
   return new Promise((resolve) => {
     let picked: (() => Promise<void>) | null = null;
-    const pick = (fn: () => Promise<void>) => () => {
+    const pick = (fn: () => Promise<void>) => (e: Event) => {
       picked = fn;
-      (document.querySelector("dialog:last-of-type .dialog-actions .ghost") as HTMLButtonElement).click();
+      closeDialogOf(e.currentTarget);
     };
     const row = (m: Manifest, controls: Node[]) =>
       h("div", { class: "addon-row" },
@@ -59,7 +59,9 @@ function addonsDialog(view: AddonsView): Promise<(() => Promise<void>) | null> {
         }) }),
         h("span", {}, "On in this profile")),
       h("button", { type: "button", class: "ghost danger", onclick: pick(async () => {
-        if (confirm(`Remove "${a.manifest.name}" from every profile?`)) await attempt(() => addonApi.remove(a.manifest.id));
+        const sure = await confirmDialog(`Remove "${a.manifest.name}"?`,
+          "It is removed from every profile, with its permissions.", "Remove");
+        if (sure) await attempt(() => addonApi.remove(a.manifest.id));
       }) }, "Remove"),
     ]));
     const samples = view.samples.map((m) => row(m, [

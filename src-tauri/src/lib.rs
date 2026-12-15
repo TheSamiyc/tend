@@ -13,13 +13,12 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use settings::Settings;
+use std::path::Path;
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tend_core::{
-    Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode,
-    Task, TaskInput,
+    Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode, Task, TaskInput,
 };
-use std::path::Path;
 
 type Res<T> = Result<T, tend_core::Error>;
 
@@ -88,6 +87,8 @@ fn profile_switch(state: State<AppState>, id: String) -> Res<ProfilesView> {
 
 #[tauri::command]
 fn profile_delete(state: State<AppState>, id: String) -> Res<ProfilesView> {
+    // Not while a sync has the profile's database open.
+    let _no_sync = sync::RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let mut mgr = state.profiles.lock().unwrap();
     let was_active = mgr.active()?.id == id;
     if was_active {
@@ -164,6 +165,21 @@ fn task_reopen(state: State<AppState>, id: String) -> Res<Task> {
 }
 
 #[tauri::command]
+fn task_restore(state: State<AppState>, id: String) -> Res<Task> {
+    write(&state, |s| s.restore_task(&id))
+}
+
+#[tauri::command]
+fn list_restore(state: State<AppState>, id: String) -> Res<List> {
+    write(&state, |s| s.restore_list(&id))
+}
+
+#[tauri::command]
+fn event_restore(state: State<AppState>, id: String) -> Res<Event> {
+    write(&state, |s| s.restore_event(&id))
+}
+
+#[tauri::command]
 fn task_delete(state: State<AppState>, id: String) -> Res<()> {
     write(&state, |s| s.delete_task(&id))
 }
@@ -198,7 +214,13 @@ fn import_ics(state: State<AppState>, text: String) -> Res<ImportSummary> {
 // ---- sync ----
 
 #[tauri::command]
-fn sync_enable(app: tauri::AppHandle, state: State<AppState>, id: String, parent: String, password: String) -> Res<Profile> {
+fn sync_enable(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    id: String,
+    parent: String,
+    password: String,
+) -> Res<Profile> {
     let p = state.profiles.lock().unwrap().enable_sync(&id, Path::new(&parent), &password)?;
     sync::sync_all(&app);
     Ok(p)
@@ -283,12 +305,7 @@ fn watch_external_changes(app: tauri::AppHandle) {
 /// Show a sample notification, so you can check they work.
 #[tauri::command]
 fn notification_test(app: tauri::AppHandle) -> Result<(), String> {
-    app.notification()
-        .builder()
-        .title("tend")
-        .body("Notifications are working.")
-        .show()
-        .map_err(|e| e.to_string())
+    app.notification().builder().title("tend").body("Notifications are working.").show().map_err(|e| e.to_string())
 }
 
 #[cfg(desktop)]
@@ -310,7 +327,13 @@ mod desktop {
 
     pub fn apply_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
         let al = app.autolaunch();
-        let res = if on { al.enable() } else if al.is_enabled().unwrap_or(false) { al.disable() } else { Ok(()) };
+        let res = if on {
+            al.enable()
+        } else if al.is_enabled().unwrap_or(false) {
+            al.disable()
+        } else {
+            Ok(())
+        };
         res.map_err(|e| format!("could not change start-up setting: {e}"))
     }
 
@@ -423,6 +446,9 @@ pub fn run() {
             task_complete,
             task_reopen,
             task_delete,
+            task_restore,
+            list_restore,
+            event_restore,
             events_between,
             event_create,
             event_update,

@@ -97,8 +97,8 @@ fn read_manifest(folder: &Path) -> Result<Manifest> {
     if !path.exists() {
         return Err(Error::Invalid("this folder has no manifest.json, so it isn't a tend addon".into()));
     }
-    let m: Manifest = serde_json::from_str(&fs::read_to_string(path)?)
-        .map_err(|e| Error::Invalid(format!("addon manifest: {e}")))?;
+    let m: Manifest =
+        serde_json::from_str(&fs::read_to_string(path)?).map_err(|e| Error::Invalid(format!("addon manifest: {e}")))?;
     m.validate()?;
     Ok(m)
 }
@@ -108,7 +108,13 @@ fn dir_size(dir: &Path) -> Result<u64> {
     for e in fs::read_dir(dir)? {
         let e = e?;
         let ft = e.file_type()?;
-        total += if ft.is_dir() { dir_size(&e.path())? } else if ft.is_file() { e.metadata()?.len() } else { 0 };
+        total += if ft.is_dir() {
+            dir_size(&e.path())?
+        } else if ft.is_file() {
+            e.metadata()?.len()
+        } else {
+            0
+        };
     }
     Ok(total)
 }
@@ -156,7 +162,7 @@ impl Addons {
                 }
             }
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         Ok(out)
     }
 
@@ -232,7 +238,11 @@ mod tests {
         let src = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let a = src.path().join("hello");
-        write_addon(&a, r#"{"id":"hello","name":"Hello","version":"1.0","main":"main.js","permissions":["tasks:read"]}"#, &[("main.js", "1")]);
+        write_addon(
+            &a,
+            r#"{"id":"hello","name":"Hello","version":"1.0","main":"main.js","permissions":["tasks:read"]}"#,
+            &[("main.js", "1")],
+        );
         fs::create_dir_all(a.join(".git")).unwrap();
         let addons = Addons::new(data.path());
         assert_eq!(addons.install(&a).unwrap().id, "hello");
@@ -270,7 +280,9 @@ mod tests {
 
     #[test]
     fn grants_are_clamped_to_the_manifest() {
-        let m: Manifest = serde_json::from_str(r#"{"id":"x","name":"x","version":"1","main":"a.js","permissions":["tasks:read"]}"#).unwrap();
+        let m: Manifest =
+            serde_json::from_str(r#"{"id":"x","name":"x","version":"1","main":"a.js","permissions":["tasks:read"]}"#)
+                .unwrap();
         assert_eq!(clamp(&m, &["network".into(), "tasks:read".into(), "tasks:read".into()]), vec!["tasks:read"]);
     }
 }

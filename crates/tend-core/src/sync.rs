@@ -39,12 +39,12 @@ const FORMAT: u32 = 1;
 pub struct SyncKey([u8; 32]);
 
 impl SyncKey {
-    pub fn derive(password: &str, salt: &[u8]) -> Result<Self> {
+    pub fn derive(password: &str, salt: &[u8], kdf: &Kdf) -> Result<Self> {
         if password.chars().count() < 8 {
             return Err(Error::Invalid("the sync password needs at least 8 characters".into()));
         }
         let mut key = [0u8; 32];
-        Argon2::default()
+        kdf.argon2()?
             .hash_password_into(password.as_bytes(), salt, &mut key)
             .map_err(|e| Error::Invalid(format!("key derivation: {e}")))?;
         Ok(Self(key))
@@ -63,9 +63,7 @@ impl SyncKey {
     fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>> {
         let cipher = XChaCha20Poly1305::new((&self.0).into());
         let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let ct = cipher
-            .encrypt(&nonce, plain)
-            .map_err(|_| Error::Invalid("encryption failed".into()))?;
+        let ct = cipher.encrypt(&nonce, plain).map_err(|_| Error::Invalid("encryption failed".into()))?;
         Ok([MAGIC, nonce.as_slice(), &ct].concat())
     }
 
@@ -86,13 +84,50 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Result<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err(Error::Invalid("bad hex".into()));
     }
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| Error::Invalid("bad hex".into())))
         .collect()
+}
+
+/// How the key is derived from the sync password. Recorded in `sync.json`
+/// so that a change of library defaults can never lock people out; folders
+/// made before this was recorded used exactly [`Kdf::default`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kdf {
+    pub algorithm: String,
+    pub memory_kib: u32,
+    pub iterations: u32,
+    pub parallelism: u32,
+}
+
+impl Default for Kdf {
+    /// Argon2id, 19 MiB, 2 passes, 1 lane: the OWASP minimum, and what the
+    /// `argon2` crate used by default when sync was first released.
+    fn default() -> Self {
+        Self { algorithm: "argon2id".into(), memory_kib: 19 * 1024, iterations: 2, parallelism: 1 }
+    }
+}
+
+impl Kdf {
+    fn argon2(&self) -> Result<Argon2<'static>> {
+        if self.algorithm != "argon2id" {
+            return Err(Error::Invalid(format!(
+                "this sync folder uses \"{}\", which this version of tend doesn't know; update tend",
+                self.algorithm
+            )));
+        }
+        // Refuse settings that would hang or exhaust memory (a damaged or hostile sync.json).
+        if self.memory_kib > 1024 * 1024 || self.iterations > 64 || self.parallelism > 16 {
+            return Err(Error::Invalid("this sync folder asks for unreasonable key settings".into()));
+        }
+        let params = argon2::Params::new(self.memory_kib, self.iterations, self.parallelism, Some(32))
+            .map_err(|e| Error::Invalid(format!("key settings: {e}")))?;
+        Ok(Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params))
+    }
 }
 
 // ---- the folder ----
@@ -106,6 +141,15 @@ pub struct SyncFolderInfo {
     pub name: String,
     salt: String,
     check: String,
+    /// Missing in folders made before 0.2: those used `Kdf::default()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kdf: Option<Kdf>,
+}
+
+impl SyncFolderInfo {
+    fn kdf(&self) -> Kdf {
+        self.kdf.clone().unwrap_or_default()
+    }
 }
 
 fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
@@ -116,12 +160,14 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 fn slug(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-        .collect();
+    let s: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let s = s.trim_matches('-').to_string();
-    if s.is_empty() { "profile".into() } else { s }
+    if s.is_empty() {
+        "profile".into()
+    } else {
+        s
+    }
 }
 
 /// Set up a new sync folder inside `parent`. Returns the folder and its key.
@@ -133,13 +179,15 @@ pub fn create_folder(parent: &Path, name: &str, password: &str) -> Result<(PathB
     let folder = parent.join(format!("tend-{}-{}", slug(name), &sync_id[..8]));
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
-    let key = SyncKey::derive(password, &salt)?;
+    let kdf = Kdf::default();
+    let key = SyncKey::derive(password, &salt, &kdf)?;
     let info = SyncFolderInfo {
         format: FORMAT,
         sync_id,
         name: name.to_string(),
         salt: hex(&salt),
         check: hex(&key.encrypt(CHECK)?),
+        kdf: Some(kdf),
     };
     fs::create_dir_all(folder.join("devices"))?;
     atomic_write(&folder.join("sync.json"), serde_json::to_string_pretty(&info)?.as_bytes())?;
@@ -162,9 +210,8 @@ pub fn folder_info(folder: &Path) -> Result<SyncFolderInfo> {
 /// Check the password for an existing sync folder and return its key.
 pub fn unlock_folder(folder: &Path, password: &str) -> Result<(SyncFolderInfo, SyncKey)> {
     let info = folder_info(folder)?;
-    let key = SyncKey::derive(password, &unhex(&info.salt)?)?;
-    key.decrypt(&unhex(&info.check)?)
-        .map_err(|_| Error::Invalid("wrong sync password".into()))?;
+    let key = SyncKey::derive(password, &unhex(&info.salt)?, &info.kdf())?;
+    key.decrypt(&unhex(&info.check)?).map_err(|_| Error::Invalid("wrong sync password".into()))?;
     Ok((info, key))
 }
 
@@ -228,6 +275,14 @@ struct EventRow {
     deleted: bool,
 }
 
+fn read_snapshot(path: &Path, key: &SyncKey) -> Result<Snapshot> {
+    let snap: Snapshot = serde_json::from_slice(&key.decrypt(&fs::read(path)?)?)?;
+    if snap.format > FORMAT {
+        return Err(Error::Invalid("made by a newer version of tend; update tend on this device".into()));
+    }
+    Ok(snap)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Snapshot {
     format: u32,
@@ -242,15 +297,26 @@ struct Snapshot {
 pub struct SyncReport {
     /// Items changed here by other devices' edits.
     pub pulled: usize,
-    /// Other devices found in the folder.
+    /// Other devices whose copies were merged.
     pub devices: usize,
+    /// Other devices' copies that couldn't be used this time, with why.
+    pub skipped: Vec<String>,
+    /// Whether this device's copy in the folder was rewritten (it isn't when
+    /// nothing changed, so cloud folders don't upload the same data again).
+    pub published: bool,
+}
+
+impl Snapshot {
+    fn same_data(&self, other: &Snapshot) -> bool {
+        self.lists == other.lists && self.tasks == other.tasks && self.events == other.events
+    }
 }
 
 impl Store {
     fn snapshot(&self, device_id: &str) -> Result<Snapshot> {
         let lists = self
             .conn
-            .prepare("SELECT id, name, color, position, created_at, updated_at, deleted FROM lists")?
+            .prepare("SELECT id, name, color, position, created_at, updated_at, deleted FROM lists ORDER BY id")?
             .query_map([], |r| {
                 Ok(ListRow {
                     id: r.get(0)?,
@@ -268,7 +334,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, \
-                 position, created_at, updated_at, deleted FROM tasks",
+                 position, created_at, updated_at, deleted FROM tasks ORDER BY id",
             )?
             .query_map([], |r| {
                 Ok(TaskRow {
@@ -296,7 +362,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, title, notes, location, start, end, all_day, rrule, ics_uid, \
-                 created_at, updated_at, deleted FROM events",
+                 created_at, updated_at, deleted FROM events ORDER BY id",
             )?
             .query_map([], |r| {
                 Ok(EventRow {
@@ -341,6 +407,53 @@ impl Store {
         })
     }
 
+    fn event_row(&self, id: &str) -> Result<EventRow> {
+        Ok(self.conn.query_row(
+            "SELECT id, title, notes, location, start, end, all_day, rrule, ics_uid, created_at, updated_at, deleted \
+             FROM events WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(EventRow {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    notes: r.get(2)?,
+                    location: r.get(3)?,
+                    start: r.get(4)?,
+                    end: r.get(5)?,
+                    all_day: r.get(6)?,
+                    rrule: r.get(7)?,
+                    ics_uid: r.get(8)?,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
+                    deleted: r.get(11)?,
+                })
+            },
+        )?)
+    }
+
+    fn put_event(&self, e: &EventRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO events (id, title, notes, location, start, end, all_day, rrule, \
+             ics_uid, created_at, updated_at, deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                e.id,
+                e.title,
+                e.notes,
+                e.location,
+                e.start,
+                e.end,
+                e.all_day,
+                e.rrule,
+                e.ics_uid,
+                e.created_at,
+                e.updated_at,
+                e.deleted
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Merge another device's snapshot. Returns how many items changed.
     fn merge(&self, snap: &Snapshot) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
@@ -362,8 +475,19 @@ impl Store {
                      completed_at, position, created_at, updated_at, deleted) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
-                        t.id, t.list_id, t.parent_id, t.title, t.notes, t.due, t.priority, t.rrule,
-                        t.completed_at, t.position, t.created_at, t.updated_at, t.deleted
+                        t.id,
+                        t.list_id,
+                        t.parent_id,
+                        t.title,
+                        t.notes,
+                        t.due,
+                        t.priority,
+                        t.rrule,
+                        t.completed_at,
+                        t.position,
+                        t.created_at,
+                        t.updated_at,
+                        t.deleted
                     ],
                 )?;
                 self.conn.execute("DELETE FROM task_tags WHERE task_id = ?1", [&t.id])?;
@@ -378,23 +502,31 @@ impl Store {
         }
         for e in &snap.events {
             if self.newer("events", &e.id, &e.updated_at)? {
-                // Two devices importing the same .ics make different rows with one UID; keep the first.
+                // Two devices importing the same .ics make two rows with one
+                // calendar UID. Every device settles on the smaller id, keeping
+                // whichever copy was edited last.
                 if let Some(uid) = &e.ics_uid {
                     if let Some(other) = self.event_id_by_uid(uid)? {
                         if other != e.id {
+                            if e.id > other {
+                                continue; // ours wins; the other device adopts it
+                            }
+                            let mine = self.event_row(&other)?;
+                            self.conn.execute("DELETE FROM events WHERE id = ?1", [&other])?;
+                            let row = if mine.updated_at > e.updated_at {
+                                // Our edit is newer: keep it under the winning id,
+                                // stamped now so other devices take it.
+                                EventRow { id: e.id.clone(), updated_at: crate::time::now_stamp(), ..mine }
+                            } else {
+                                e.clone()
+                            };
+                            self.put_event(&row)?;
+                            changed += 1;
                             continue;
                         }
                     }
                 }
-                self.conn.execute(
-                    "INSERT OR REPLACE INTO events (id, title, notes, location, start, end, all_day, rrule, \
-                     ics_uid, created_at, updated_at, deleted) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    params![
-                        e.id, e.title, e.notes, e.location, e.start, e.end, e.all_day, e.rrule,
-                        e.ics_uid, e.created_at, e.updated_at, e.deleted
-                    ],
-                )?;
+                self.put_event(e)?;
                 changed += 1;
             }
         }
@@ -413,23 +545,29 @@ impl Store {
             if path.extension().and_then(|e| e.to_str()) != Some("tend") {
                 continue;
             }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if path.file_stem().and_then(|s| s.to_str()) == Some(device_id) {
                 continue;
             }
-            // Skip files the sync tool is still writing or that can't be read; next time.
-            let Ok(data) = fs::read(&path) else { continue };
-            let snap: Snapshot = match key.decrypt(&data).and_then(|p| Ok(serde_json::from_slice(&p)?)) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("sync: skipping {}: {e}", path.display());
-                    continue;
+            // A file can't be used if the sync tool is still writing it, it is
+            // damaged, or it was made with another password or a newer tend.
+            // It is retried next time and reported, never silently ignored.
+            match read_snapshot(&path, key) {
+                Ok(snap) => {
+                    report.devices += 1;
+                    report.pulled += self.merge(&snap)?;
                 }
-            };
-            report.devices += 1;
-            report.pulled += self.merge(&snap)?;
+                Err(e) => report.skipped.push(format!("{name}: {e}")),
+            }
         }
-        let plain = serde_json::to_vec(&self.snapshot(device_id)?)?;
-        atomic_write(&device_file(folder, device_id), &key.encrypt(&plain)?)?;
+        let mine = self.snapshot(device_id)?;
+        let own = device_file(folder, device_id);
+        let unchanged = read_snapshot(&own, key).is_ok_and(|old| old.same_data(&mine));
+        if !unchanged {
+            let plain = serde_json::to_vec(&mine)?;
+            atomic_write(&own, &key.encrypt(&plain)?)?;
+            report.published = true;
+        }
         Ok(report)
     }
 }
@@ -465,10 +603,11 @@ mod tests {
         // A creates things and syncs; B joins and pulls them.
         let shared = task(&a, "Shared task");
         let gone = task(&a, "Will be deleted");
-        a.create_event(EventInput { title: "Party".into(), start: "2026-12-31T20:00".into(), ..Default::default() }).unwrap();
+        a.create_event(EventInput { title: "Party".into(), start: "2026-12-31T20:00".into(), ..Default::default() })
+            .unwrap();
         a.sync_folder(&folder, &key, "A").unwrap();
         let r = b.sync_folder(&folder, &key, "B").unwrap();
-        assert_eq!(r, SyncReport { pulled: 3, devices: 1 });
+        assert_eq!((r.pulled, r.devices, r.skipped.len(), r.published), (3, 1, 0, true));
         assert_eq!(b.tasks(None, true).unwrap().len(), 2);
 
         // Both edit offline: different items, plus the same item.
@@ -478,7 +617,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let only_b = task(&b, "Added on B");
         b.delete_task(&gone).unwrap();
-        b.update_task(&shared, TaskInput { title: "Renamed on B".into(), tags: vec!["x".into()], ..Default::default() }).unwrap();
+        b.update_task(
+            &shared,
+            TaskInput { title: "Renamed on B".into(), tags: vec!["x".into()], ..Default::default() },
+        )
+        .unwrap();
 
         a.sync_folder(&folder, &key, "A").unwrap();
         b.sync_folder(&folder, &key, "B").unwrap();
@@ -498,6 +641,102 @@ mod tests {
         }
         // Nothing left to pull once both are in step.
         assert_eq!(b.sync_folder(&folder, &key, "B").unwrap().pulled, 0);
+    }
+
+    #[test]
+    fn pinned_key_settings_match_the_original_defaults() {
+        // Folders made by 0.1 have no kdf field and were derived with Argon2::default().
+        let salt = [7u8; 16];
+        let mut old = [0u8; 32];
+        Argon2::default().hash_password_into(b"correct horse", &salt, &mut old).unwrap();
+        assert_eq!(SyncKey::derive("correct horse", &salt, &Kdf::default()).unwrap().0, old);
+        // And such a folder still unlocks.
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, _, _) = create_folder(dir.path(), "Old", "correct horse").unwrap();
+        let path = folder.join("sync.json");
+        let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v.get("kdf").is_some());
+        v.as_object_mut().unwrap().remove("kdf");
+        fs::write(&path, v.to_string()).unwrap();
+        assert!(unlock_folder(&folder, "correct horse").is_ok());
+        // Unknown or absurd settings are refused rather than run.
+        v["kdf"] = serde_json::json!({"algorithm": "scrypt", "memory_kib": 1, "iterations": 1, "parallelism": 1});
+        fs::write(&path, v.to_string()).unwrap();
+        assert!(unlock_folder(&folder, "correct horse").err().unwrap().to_string().contains("scrypt"));
+        v["kdf"] =
+            serde_json::json!({"algorithm": "argon2id", "memory_kib": 99999999, "iterations": 1, "parallelism": 1});
+        fs::write(&path, v.to_string()).unwrap();
+        assert!(unlock_folder(&folder, "correct horse").is_err());
+    }
+
+    #[test]
+    fn same_calendar_on_two_devices_converges() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, _, key) = create_folder(dir.path(), "Home", "correct horse").unwrap();
+        let (a, b) = (Store::open_in_memory().unwrap(), Store::open_in_memory().unwrap());
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:same\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20261225\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        a.import_ics(ics).unwrap();
+        b.import_ics(ics).unwrap();
+        let round = || {
+            for _ in 0..2 {
+                a.sync_folder(&folder, &key, "A").unwrap();
+                b.sync_folder(&folder, &key, "B").unwrap();
+            }
+        };
+        let only = |s: &Store| {
+            let v = s.events_between("2026-12-25", "2026-12-26").unwrap();
+            assert_eq!(v.len(), 1);
+            v[0].event.clone()
+        };
+        round();
+        assert_eq!(only(&a).id, only(&b).id);
+        // Whichever device made the losing row, its later edit survives.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let id = only(&a).id;
+        a.update_event(
+            &id,
+            EventInput { title: "Christmas".into(), start: "2026-12-25".into(), all_day: true, ..Default::default() },
+        )
+        .unwrap();
+        round();
+        assert_eq!(only(&b).title, "Christmas");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.update_event(
+            &id,
+            EventInput { title: "Xmas".into(), start: "2026-12-25".into(), all_day: true, ..Default::default() },
+        )
+        .unwrap();
+        round();
+        assert_eq!(only(&a).title, "Xmas");
+    }
+
+    #[test]
+    fn unchanged_data_is_not_rewritten_and_bad_files_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, _, key) = create_folder(dir.path(), "Home", "correct horse").unwrap();
+        let s = Store::open_in_memory().unwrap();
+        task(&s, "One");
+        assert!(s.sync_folder(&folder, &key, "A").unwrap().published);
+        let before = fs::read(folder.join("devices/A.tend")).unwrap();
+        let r = s.sync_folder(&folder, &key, "A").unwrap();
+        assert!(!r.published);
+        assert_eq!(before, fs::read(folder.join("devices/A.tend")).unwrap());
+        task(&s, "Two");
+        assert!(s.sync_folder(&folder, &key, "A").unwrap().published);
+
+        fs::write(folder.join("devices/broken.tend"), b"TEND1 not really").unwrap();
+        let other = SyncKey::derive("another password", &[1u8; 16], &Kdf::default()).unwrap();
+        Store::open_in_memory().unwrap().sync_folder(&folder, &other, "C").unwrap();
+        let r = s.sync_folder(&folder, &key, "A").unwrap();
+        assert_eq!(r.skipped.len(), 2, "{:?}", r.skipped);
+        assert!(r.skipped.iter().any(|m| m.starts_with("broken.tend")));
+        assert!(r.skipped.iter().any(|m| m.starts_with("C.tend") && m.contains("password")));
+
+        // A snapshot from a newer tend is refused, not half-understood.
+        let newer = serde_json::json!({"format": 99, "device_id": "D", "written_at": "x", "lists": [], "tasks": [], "events": []});
+        fs::write(folder.join("devices/D.tend"), key.encrypt(newer.to_string().as_bytes()).unwrap()).unwrap();
+        let r = s.sync_folder(&folder, &key, "A").unwrap();
+        assert!(r.skipped.iter().any(|m| m.starts_with("D.tend") && m.contains("newer version")));
     }
 
     #[test]

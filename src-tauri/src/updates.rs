@@ -22,7 +22,11 @@ mod imp {
 
     pub async fn check(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
         let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
-        Ok(update.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone() }))
+        Ok(update.map(|u| UpdateInfo {
+            version: u.version.clone(),
+            current: u.current_version.clone(),
+            notes: u.body.clone(),
+        }))
     }
 
     pub async fn install(app: AppHandle) -> Result<(), String> {
@@ -56,8 +60,15 @@ mod imp {
 
     async fn newest(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
         let latest: Latest = tauri::async_runtime::spawn_blocking(|| -> Result<Latest, String> {
-            let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
-            let body = agent.get(LATEST).call().map_err(|e| e.to_string())?.body_mut().read_to_string().map_err(|e| e.to_string())?;
+            let agent: ureq::Agent =
+                ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
+            let body = agent
+                .get(LATEST)
+                .call()
+                .map_err(|e| e.to_string())?
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| e.to_string())?;
             serde_json::from_str(&body).map_err(|e| e.to_string())
         })
         .await

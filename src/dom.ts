@@ -28,13 +28,19 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-/** Show a message at the bottom of the window for a few seconds. */
-export function toast(message: string) {
-  const el = h("div", { class: "toast", role: "status" }, message);
+/**
+ * Show a message at the bottom of the window for a few seconds, optionally
+ * with one action button such as Undo (shown longer, so there's time to use it).
+ */
+export function toast(message: string, action?: { label: string; run: () => unknown }) {
+  const el = h("div", { class: "toast", role: "status" }, h("span", {}, message));
+  if (action) {
+    el.append(h("button", { type: "button", onclick: () => { el.remove(); action.run(); } }, action.label));
+  }
   // Inside the topmost open dialog, if any, so it isn't hidden behind it.
   const dialogs = document.querySelectorAll("dialog[open]");
   (dialogs[dialogs.length - 1] ?? document.body).append(el);
-  setTimeout(() => el.remove(), 3500);
+  setTimeout(() => el.remove(), action ? 8000 : 3500);
 }
 
 /** Run an async action and show its error, if any, instead of failing silently. */
@@ -74,10 +80,25 @@ export function dialog(title: string, body: Node[], submitLabel = "Save", extra?
       e.preventDefault();
       close(null);
     });
+    // closeDialogOf(): a button inside the dialog cancels it.
+    dlg.addEventListener(CLOSE_EVENT, () => close(null));
     document.body.append(dlg);
     dlg.showModal();
     (form.querySelector("input, textarea, select") as HTMLElement | null)?.focus();
   });
+}
+
+const CLOSE_EVENT = "tend-close-dialog";
+
+/** Cancel the dialog that contains `el` (e.g. after a "Delete" button inside it). */
+export function closeDialogOf(el: EventTarget | null) {
+  (el as Element | null)?.closest("dialog")?.dispatchEvent(new Event(CLOSE_EVENT));
+}
+
+/** Ask a yes/no question in the app's own dialog. */
+export async function confirmDialog(title: string, message: string, confirmLabel: string): Promise<boolean> {
+  const data = await dialog(title, [h("p", {}, message)], confirmLabel);
+  return data !== null;
 }
 
 export function field(label: string, input: HTMLElement): HTMLElement {

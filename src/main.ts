@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, List, Profile, ProfilesView, SyncError } from "./api";
-import { attempt, dialog, field, h, isPhone, toast } from "./dom";
+import { attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced } from "./sync";
 import { addonViews, notifyAddons, showAddon, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
@@ -121,8 +121,8 @@ async function settingsDialog() {
 
 /** Sync status and actions inside the profile settings dialog. */
 function syncSection(p: Profile): HTMLElement {
-  const closeAnd = (fn: () => Promise<boolean>) => async () => {
-    (document.querySelector("dialog .ghost") as HTMLButtonElement).click();
+  const closeAnd = (fn: () => Promise<boolean>) => async (e: Event) => {
+    closeDialogOf(e.currentTarget);
     if (await fn()) await refresh();
   };
   return h("fieldset", { class: "field sync-box" }, h("legend", {}, "Sync"),
@@ -152,10 +152,14 @@ async function profileDialog(existing?: Profile) {
   const notify = h("input", { type: "checkbox", name: "notify", checked: existing?.notify ?? true });
   let deleted = false;
   const del = existing && state.profiles!.profiles.length > 1
-    ? h("button", { type: "button", class: "danger", onclick: async () => {
-        if (!confirm(`Delete "${existing.name}" and everything in it? This can't be undone.`)) return;
+    ? h("button", { type: "button", class: "danger", onclick: async (e: Event) => {
+        const button = e.currentTarget;
+        const sure = await confirmDialog(`Delete "${existing.name}"?`,
+          "The profile and everything in it disappear from tend. A copy is kept in tend's data folder for 30 days, " +
+          "then erased. Other devices that sync it keep their own copies.", "Delete profile");
+        if (!sure) return;
         deleted = true;
-        (document.querySelector("dialog .ghost") as HTMLButtonElement).click();
+        closeDialogOf(button);
       } }, "Delete profile")
     : undefined;
   const data = await dialog(existing ? "Profile settings" : "New profile", [

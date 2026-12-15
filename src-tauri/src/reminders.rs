@@ -42,12 +42,7 @@ fn check(app: &AppHandle, since: NaiveDateTime, now: NaiveDateTime) {
         };
         let tag = if profiles_count(app) > 1 { format!(" ({})", p.name) } else { String::new() };
         for r in due {
-            let shown = app
-                .notification()
-                .builder()
-                .title(format!("{}{tag}", r.title))
-                .body(&r.body)
-                .show();
+            let shown = app.notification().builder().title(format!("{}{tag}", r.title)).body(&r.body).show();
             match shown {
                 Ok(()) => {
                     let _ = store.mark_notified(&r.key);
@@ -55,6 +50,39 @@ fn check(app: &AppHandle, since: NaiveDateTime, now: NaiveDateTime) {
                 Err(e) => eprintln!("reminders: could not show notification: {e}"),
             }
         }
+    }
+}
+
+/// One notification for every reminder in `(since, until]`, which are then
+/// marked as shown.
+#[cfg(desktop)]
+fn summarize_missed(app: &AppHandle, since: NaiveDateTime, until: NaiveDateTime) {
+    let state = app.state::<AppState>();
+    let settings = state.settings.lock().unwrap().reminders.clone();
+    let profiles: Vec<_> = state.profiles.lock().unwrap().list().to_vec();
+    let mut titles = Vec::new();
+    for p in profiles.into_iter().filter(|p| p.notify) {
+        let Ok(store) = state.profiles.lock().unwrap().open_store(&p.id) else { continue };
+        let Ok(due) = store.due_reminders(&settings, since, until) else { continue };
+        for r in due {
+            let _ = store.mark_notified(&r.key);
+            titles.push(r.title);
+        }
+    }
+    if titles.is_empty() {
+        return;
+    }
+    let mut body = titles.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if titles.len() > 3 {
+        body.push_str(&format!(" and {} more", titles.len() - 3));
+    }
+    let title = if titles.len() == 1 {
+        "1 reminder while you were away".to_string()
+    } else {
+        format!("{} reminders while you were away", titles.len())
+    };
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("reminders: could not show notification: {e}");
     }
 }
 
@@ -77,10 +105,16 @@ pub fn start(app: AppHandle, changes: Receiver<()>) {
 #[cfg(desktop)]
 fn start_desktop(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut since = Local::now().naive_local() - chrono::Duration::minutes(CATCH_UP_MINUTES);
+        let catch_up = chrono::Duration::minutes(CATCH_UP_MINUTES);
+        let mut since = Local::now().naive_local() - catch_up;
         loop {
             let now = Local::now().naive_local();
-            check(&app, since, now);
+            // After sleep, sum up what was missed in one notice instead of a flood.
+            let (missed, from) = tend_core::split_gap(since, now, catch_up);
+            if let Some((a, b)) = missed {
+                summarize_missed(&app, a, b);
+            }
+            check(&app, from, now);
             since = now;
             std::thread::sleep(INTERVAL);
         }

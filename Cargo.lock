@@ -4305,6 +4305,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "tend-core",
  "tend-mcp",
  "time",
