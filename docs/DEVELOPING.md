@@ -17,6 +17,20 @@ Each profile is its own SQLite file in the app's data folder
 `profiles.json` next to it. Rows are soft-deleted and carry `updated_at`, so
 sync can merge changes from two devices later.
 
+The schema is upgraded on open by the numbered steps in
+`crates/tend-core/src/store.rs` (`PRAGMA user_version` counts the steps
+done). Each step runs in one transaction with its version bump, so an
+interrupted upgrade resumes on the next open. Before upgrading an existing
+profile the file is copied to `<id>.sqlite.before-v<N>.bak`; to undo an
+upgrade, quit tend and put that copy back. A database from a newer tend is
+refused, never downgraded. Never edit a released step except to make it
+idempotent; add a new one.
+
+Changes that touch several rows go through `Store::atomic`, so they are
+saved whole or not at all. Deletes only mark rows deleted; `restore_task`,
+`restore_list` and `restore_event` undo them. A deleted profile is moved to
+`deleted/<id>-<time>/` and erased after 30 days.
+
 Dates are local wall-clock strings: `2026-12-14` or `2026-12-14T09:00`.
 Repeats use iCalendar RRULEs (`FREQ=WEEKLY;BYDAY=MO`).
 
@@ -31,8 +45,24 @@ development with C++" workload from the Visual Studio Build Tools. See
 npm install
 npm run tauri dev      # run with live reload
 npm run tauri build    # make an installer in target/release/bundle
-cargo test -p tend-core
 ```
+
+## Tests
+
+```sh
+npm run build                                       # the app shell embeds dist/
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                              # core, MCP and app shell
+npm run test:ui                                     # needs Playwright's Chromium
+```
+
+The UI tests (`tests/ui`) run the real frontend in Chromium with a mocked
+backend (`tests/ui/mock-backend.js`), so they check what the screens send
+and show, not the Rust side; the Rust tests cover that. On Linux the app
+shell needs `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
+librsvg2-dev`. CI runs all of these, and the release workflow runs them
+before publishing anything.
 
 Every push also builds a Windows installer in GitHub Actions; download it
 from the run's "Artifacts" section.
@@ -64,7 +94,15 @@ devices (Google Drive, OneDrive, Syncthing...). See `crates/tend-core/src/sync.r
   only writes its own file, so the sync tool never sees conflicting edits.
 - Syncing merges every other device's snapshot row by row: the newest edit
   of each list, task or event wins, and deletions count as edits. Edits to
-  different items on two offline devices both survive.
+  different items on two offline devices both survive. (Edits to different
+  fields of the same item do not yet; sync format v2 will merge per field.)
+- The same .ics imported on two devices converges on one row per calendar
+  UID (the smaller id, with the latest edit).
+- Copies that can't be read (damaged, other password, newer tend) are
+  reported as a sync problem and retried next time. This device's copy is
+  only rewritten when its data changed.
+- The Argon2id settings (19 MiB, 2 passes, 1 lane) are recorded in
+  `sync.json`; folders without that record use the same values.
 - The app syncs on start, a few seconds after a local change, and every
   minute, and refreshes the window when another device's edits arrive.
 - The derived key is kept in the app's data folder (`keys/<profile>.key`) so

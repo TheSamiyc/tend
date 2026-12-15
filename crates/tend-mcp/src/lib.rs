@@ -110,7 +110,7 @@ pub fn run_stdio(data_dir: PathBuf) -> std::io::Result<()> {
         let answer = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
                 let answers: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
-                (!answers.is_empty()).then(|| Value::Array(answers))
+                (!answers.is_empty()).then_some(Value::Array(answers))
             }
             Ok(msg) => server.handle(&msg),
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
