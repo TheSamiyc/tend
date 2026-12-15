@@ -180,6 +180,26 @@ test("Theme addons are off while the addons dialog is open", async () => {
   await page.waitForFunction(() => document.querySelector("style[data-addon]"));
 });
 
+test("A task can have a start date, a deadline and an estimate", async () => {
+  const { page } = await open();
+  await page.getByText("Water plants").click();
+  await page.getByRole("heading", { name: "Edit task" }).waitFor();
+  await page.getByLabel("Estimate").fill("an hour");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Write the estimate like").waitFor();
+  assert((await calls(page, "task_update")).length === 0, "an unreadable estimate must not be saved");
+  await page.getByText("Water plants").click();
+  await page.getByLabel("Starts").fill("2026-12-10");
+  await page.getByLabel("Deadline").fill("2026-12-31");
+  await page.getByLabel("Estimate").fill("1h 30m");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_update"));
+  const [c] = await calls(page, "task_update");
+  const i = c.args.input;
+  assert(i.start === "2026-12-10" && i.deadline === "2026-12-31" && i.estimate_minutes === 90, JSON.stringify(i));
+  assert((await calls(page, "tasks_today")).length > 0, "Today should load from tasks_today");
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();

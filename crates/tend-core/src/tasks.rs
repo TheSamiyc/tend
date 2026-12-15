@@ -27,6 +27,13 @@ pub struct Task {
     pub completed_at: Option<String>,
     pub tags: Vec<String>,
     pub created_at: String,
+    /// When work can start (`YYYY-MM-DD` or with a time). The task shows in
+    /// Today from then.
+    pub start: Option<String>,
+    /// A hard deadline, besides the planned `due` date.
+    pub deadline: Option<String>,
+    /// How long it should take, in minutes.
+    pub estimate_minutes: Option<u32>,
 }
 
 /// The editable fields of a task. Used for both create and update.
@@ -41,6 +48,19 @@ pub struct TaskInput {
     pub priority: u8,
     pub rrule: Option<String>,
     pub tags: Vec<String>,
+    pub start: Option<String>,
+    pub deadline: Option<String>,
+    pub estimate_minutes: Option<u32>,
+}
+
+/// Longest estimate tend takes: a year of minutes.
+const MAX_ESTIMATE: u32 = 525_600;
+
+fn clean_time(v: Option<String>) -> Result<Option<String>> {
+    match empty_to_none(v) {
+        Some(d) => Ok(Some(format(parse(&d)?, is_date_only(&d)))),
+        None => Ok(None),
+    }
 }
 
 fn empty_to_none(v: Option<String>) -> Option<String> {
@@ -57,10 +77,20 @@ impl TaskInput {
         self.parent_id = empty_to_none(self.parent_id);
         self.due = empty_to_none(self.due);
         self.rrule = empty_to_none(self.rrule);
-        if let Some(d) = &self.due {
-            let dt = parse(d)?;
-            self.due = Some(format(dt, is_date_only(d)));
+        self.due = clean_time(self.due)?;
+        self.start = clean_time(self.start)?;
+        self.deadline = clean_time(self.deadline)?;
+        if let (Some(s), Some(d)) = (&self.start, &self.deadline) {
+            if parse(s)? > parse(d)? {
+                return Err(Error::Invalid("the task starts after its deadline".into()));
+            }
         }
+        if let (Some(s), Some(d)) = (&self.start, &self.due) {
+            if parse(s)? > parse(d)? {
+                return Err(Error::Invalid("the task starts after it is due".into()));
+            }
+        }
+        self.estimate_minutes = self.estimate_minutes.filter(|m| *m > 0).map(|m| m.min(MAX_ESTIMATE));
         if let Some(r) = &self.rrule {
             recurrence::validate(r)?;
             let Some(due) = &self.due else {
@@ -84,7 +114,8 @@ impl TaskInput {
     }
 }
 
-const TASK_COLS: &str = "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at";
+const TASK_COLS: &str =
+    "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at, start, deadline, estimate";
 
 fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -99,6 +130,9 @@ fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
         completed_at: r.get(8)?,
         created_at: r.get(9)?,
         tags: Vec::new(),
+        start: r.get(10)?,
+        deadline: r.get(11)?,
+        estimate_minutes: r.get(12)?,
     })
 }
 
@@ -228,6 +262,13 @@ impl Store {
         self.query_tasks("completed_at IS NULL AND due IS NOT NULL AND due >= ?1 AND due < ?2", &[&from, &to])
     }
 
+    /// Open tasks for the Today view: due, starting or at their deadline
+    /// before `until` (overdue ones included).
+    pub fn tasks_today(&self, until: &str) -> Result<Vec<Task>> {
+        let until = format(parse(until)?, is_date_only(until));
+        self.query_tasks("completed_at IS NULL AND (due < ?1 OR start < ?1 OR deadline < ?1)", &[&until])
+    }
+
     pub fn task(&self, id: &str) -> Result<Task> {
         let mut t = self
             .conn
@@ -292,8 +333,8 @@ impl Store {
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_stamp();
         self.conn.execute(
-            "INSERT INTO tasks (id, list_id, parent_id, title, notes, due, priority, rrule, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            "INSERT INTO tasks (id, list_id, parent_id, title, notes, due, priority, rrule, created_at, updated_at, \
+             start, deadline, estimate) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 input.list_id,
@@ -303,7 +344,10 @@ impl Store {
                 input.due,
                 input.priority,
                 input.rrule,
-                now
+                now,
+                input.start,
+                input.deadline,
+                input.estimate_minutes
             ],
         )?;
         self.set_tags(&id, &input.tags)?;
@@ -320,7 +364,8 @@ impl Store {
         self.check_parent(&mut input, Some(id))?;
         let n = self.conn.execute(
             "UPDATE tasks SET list_id = ?2, parent_id = ?3, title = ?4, notes = ?5, due = ?6, \
-             priority = ?7, rrule = ?8, updated_at = ?9 WHERE id = ?1 AND deleted = 0",
+             priority = ?7, rrule = ?8, updated_at = ?9, start = ?10, deadline = ?11, estimate = ?12 \
+             WHERE id = ?1 AND deleted = 0",
             params![
                 id,
                 input.list_id,
@@ -330,7 +375,10 @@ impl Store {
                 input.due,
                 input.priority,
                 input.rrule,
-                now
+                now,
+                input.start,
+                input.deadline,
+                input.estimate_minutes
             ],
         )?;
         if n == 0 {
@@ -396,9 +444,17 @@ impl Store {
             let today = crate::time::today().and_time(chrono::NaiveTime::MIN);
             let after = std::cmp::max(due_dt, today - chrono::Duration::seconds(1));
             if let Some(next) = recurrence::next_after(rule, due_dt, after)? {
+                // Start and deadline move along with the due date.
+                let by = next - due_dt;
+                let moved = |v: &Option<String>| -> Result<Option<String>> {
+                    match v {
+                        Some(v) => Ok(Some(format(parse(v)? + by, is_date_only(v)))),
+                        None => Ok(None),
+                    }
+                };
                 self.conn.execute(
-                    "UPDATE tasks SET due = ?2, updated_at = ?3 WHERE id = ?1",
-                    params![id, format(next, is_date_only(due)), now],
+                    "UPDATE tasks SET due = ?2, start = ?4, deadline = ?5, updated_at = ?3 WHERE id = ?1",
+                    params![id, format(next, is_date_only(due)), now, moved(&t.start)?, moved(&t.deadline)?],
                 )?;
                 self.conn.execute(
                     "UPDATE tasks SET completed_at = NULL, updated_at = ?2 WHERE parent_id = ?1",
@@ -552,5 +608,60 @@ mod tests {
         assert!(s.complete_task(&t.id).unwrap().completed_at.is_some());
         assert!(s.tasks(None, false).unwrap().is_empty());
         assert!(s.reopen_task(&t.id).unwrap().completed_at.is_none());
+    }
+
+    #[test]
+    fn start_deadline_and_estimate() {
+        let s = Store::open_in_memory().unwrap();
+        let t = |title: &str, f: fn(&mut TaskInput)| {
+            let mut i = TaskInput { title: title.into(), ..Default::default() };
+            f(&mut i);
+            s.create_task(i)
+        };
+        t("Started", |i| i.start = Some("2026-12-10".into())).unwrap();
+        t("Later", |i| i.start = Some("2026-12-20".into())).unwrap();
+        t("Deadline today", |i| i.deadline = Some("2026-12-15T17:00".into())).unwrap();
+        t("Due", |i| i.due = Some("2026-12-15".into())).unwrap();
+        let est = t("Estimate", |i| i.estimate_minutes = Some(0)).unwrap();
+        assert_eq!(est.estimate_minutes, None);
+        let est = t("Estimate", |i| i.estimate_minutes = Some(u32::MAX)).unwrap();
+        assert_eq!(est.estimate_minutes, Some(MAX_ESTIMATE));
+        let mut today: Vec<_> = s.tasks_today("2026-12-16").unwrap().into_iter().map(|t| t.title).collect();
+        today.sort();
+        assert_eq!(today, vec!["Deadline today", "Due", "Started"]);
+        // Starting after the deadline or the due date makes no sense.
+        assert!(t("x", |i| {
+            i.start = Some("2026-12-20".into());
+            i.deadline = Some("2026-12-19".into());
+        })
+        .is_err());
+        assert!(t("x", |i| {
+            i.start = Some("2026-12-20".into());
+            i.due = Some("2026-12-19".into());
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn repeating_task_moves_its_start_and_deadline_too() {
+        let s = Store::open_in_memory().unwrap();
+        let today = crate::time::today();
+        let d = |n: i64| format((today + chrono::Duration::days(n)).and_time(chrono::NaiveTime::MIN), true);
+        let task = s
+            .create_task(TaskInput {
+                title: "Report".into(),
+                due: Some(d(2)),
+                start: Some(d(0)),
+                deadline: Some(d(3)),
+                rrule: Some("FREQ=WEEKLY".into()),
+                estimate_minutes: Some(90),
+                ..Default::default()
+            })
+            .unwrap();
+        let next = s.complete_task(&task.id).unwrap();
+        assert_eq!(next.due, Some(d(9)));
+        assert_eq!(next.start, Some(d(7)));
+        assert_eq!(next.deadline, Some(d(10)));
+        assert_eq!(next.estimate_minutes, Some(90));
     }
 }

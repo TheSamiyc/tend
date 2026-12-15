@@ -52,6 +52,9 @@ fn task_json(t: &Task, lists: &[tend_core::List]) -> Value {
         "title": t.title,
         "notes": t.notes,
         "due": t.due,
+        "start": t.start,
+        "deadline": t.deadline,
+        "estimate_minutes": t.estimate_minutes,
         "priority": priority,
         "repeat": t.rrule,
         "tags": t.tags,
@@ -189,6 +192,12 @@ impl Server {
                         priority: priority_arg(args)?.unwrap_or(0),
                         rrule: str_arg(args, "repeat").map(str::to_string),
                         tags: tags_arg(args).unwrap_or_default(),
+                        start: str_arg(args, "start").map(str::to_string),
+                        deadline: str_arg(args, "deadline").map(str::to_string),
+                        estimate_minutes: args
+                            .get("estimate_minutes")
+                            .and_then(Value::as_u64)
+                            .map(|m| m.min(u32::MAX as u64) as u32),
                     })
                     .map_err(s)?;
                 Ok(task_json(&t, &st.lists().map_err(s)?))
@@ -206,7 +215,19 @@ impl Server {
                     priority: cur.priority,
                     rrule: cur.rrule.clone(),
                     tags: cur.tags.clone(),
+                    start: cur.start.clone(),
+                    deadline: cur.deadline.clone(),
+                    estimate_minutes: cur.estimate_minutes,
                 };
+                if let Some(v) = opt_field(args, "start") {
+                    input.start = v;
+                }
+                if let Some(v) = opt_field(args, "deadline") {
+                    input.deadline = v;
+                }
+                if let Some(v) = args.get("estimate_minutes") {
+                    input.estimate_minutes = v.as_u64().map(|m| m.min(u32::MAX as u64) as u32);
+                }
                 if let Some(v) = str_arg(args, "title") {
                     input.title = v.to_string();
                 }
@@ -393,6 +414,9 @@ pub fn definitions() -> Vec<Value> {
         "title": { "type": "string" },
         "notes": { "type": "string" },
         "due": { "type": ["string", "null"], "description": date },
+        "start": { "type": ["string", "null"], "description": "When work can start; the task shows in Today from then. Same format as due." },
+        "deadline": { "type": ["string", "null"], "description": "A hard deadline, besides the planned due date. Same format as due." },
+        "estimate_minutes": { "type": ["integer", "null"], "description": "How long it should take, in minutes." },
         "priority": { "type": "string", "enum": ["none", "low", "medium", "high"] },
         "tags": { "type": "array", "items": { "type": "string" } },
         "list": { "type": ["string", "null"], "description": "List name or id. A new name creates the list." },

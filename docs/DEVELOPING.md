@@ -34,6 +34,11 @@ saved whole or not at all. Deletes only mark rows deleted; `restore_task`,
 Dates are local wall-clock strings: `2026-12-14` or `2026-12-14T09:00`.
 Repeats use iCalendar RRULEs (`FREQ=WEEKLY;BYDAY=MO`).
 
+A task has a planned `due` date and may also have a `start` (it shows in
+Today from then), a hard `deadline` and an estimate in minutes. Today lists
+open tasks that are due, started or at their deadline by the end of today.
+When a repeating task moves on, its start and deadline move with its due date.
+
 An event may name a time zone (`tz`, e.g. `America/New_York`). Its times are
 then wall-clock in that zone: a series repeats there, so it keeps its local
 time across that zone's daylight-saving changes, and `events_between`

@@ -74,6 +74,11 @@ export interface Task {
   completed_at: string | null;
   tags: string[];
   created_at: string;
+  /** When work can start; it shows in Today from then. */
+  start?: string | null;
+  /** A hard deadline, besides the planned due date. */
+  deadline?: string | null;
+  estimate_minutes?: number | null;
 }
 
 export interface TaskInput {
@@ -85,6 +90,9 @@ export interface TaskInput {
   priority?: number;
   rrule?: string | null;
   tags?: string[];
+  start?: string | null;
+  deadline?: string | null;
+  estimate_minutes?: number | null;
 }
 
 export interface CalEvent {
@@ -174,6 +182,7 @@ export const api = {
   tasks: (listId: string | null, includeCompleted: boolean) =>
     invoke<Task[]>("tasks", { listId, includeCompleted }),
   tasksWithTag: (tag: string) => invoke<Task[]>("tasks_with_tag", { tag }),
+  tasksToday: (until: string) => invoke<Task[]>("tasks_today", { until }),
   tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
   tags: () => invoke<string[]>("tags"),
   taskCreate: (input: TaskInput) => invoke<Task>("task_create", { input }),
@@ -208,5 +217,8 @@ export function taskToInput(t: Task): TaskInput {
     priority: t.priority,
     rrule: t.rrule,
     tags: t.tags,
+    start: t.start ?? null,
+    deadline: t.deadline ?? null,
+    estimate_minutes: t.estimate_minutes ?? null,
   };
 }

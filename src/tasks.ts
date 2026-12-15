@@ -1,7 +1,7 @@
 import { api, Task, taskToInput } from "./api";
 import {
-  addDays, attempt, closeDialogOf, confirmDialog, dialog, field, friendlyDue, h, isOverdue, repeatLabel, repeatSelect,
-  startOfDay, toast, ymd,
+  addDays, attempt, closeDialogOf, confirmDialog, dialog, field, formatDuration, friendlyDue, h, isOverdue, parseDuration,
+  repeatLabel, repeatSelect, startOfDay, toast, ymd,
 } from "./dom";
 import { lists, refresh } from "./main";
 import { icon } from "./icons";
@@ -48,8 +48,8 @@ async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[] 
   const today = startOfDay(new Date());
   switch (filter.kind) {
     case "today": {
-      // Overdue and due today.
-      const tasks = await api.tasksDueBetween("1970-01-01", ymd(addDays(today, 1)));
+      // Overdue, due today, started, or at the deadline.
+      const tasks = await api.tasksToday(ymd(addDays(today, 1)));
       return { title: "Today", tasks };
     }
     case "upcoming":
@@ -79,6 +79,11 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   const priority = h("select", { name: "priority" },
     ...PRIORITIES.map((p, i) => h("option", { value: String(i), selected: i === t.priority }, p)));
   const tags = h("input", { name: "tags", value: t.tags.join(", "), placeholder: "home, errands" });
+  const start = h("input", { name: "start", type: "date", value: (t.start ?? "").slice(0, 10) });
+  const deadline = h("input", { name: "deadline", type: "date", value: (t.deadline ?? "").slice(0, 10) });
+  const estimate = h("input", {
+    name: "estimate", value: t.estimate_minutes ? formatDuration(t.estimate_minutes) : "", placeholder: "e.g. 45m or 1h 30m",
+  });
   const notes = h("textarea", { name: "notes", rows: 4 }, t.notes);
   let removed = false;
   const del = task
@@ -91,6 +96,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   const data = await dialog(task ? "Edit task" : t.parent_id ? "New subtask" : "New task", [
     field("Title", title),
     h("div", { class: "row" }, field("Due date", date), field("Time (optional)", time)),
+    h("div", { class: "row" }, field("Starts", start), field("Deadline", deadline), field("Estimate", estimate)),
     h("div", { class: "row" }, field("Repeat", repeatSelect("rrule", t.rrule)), field("Priority", priority)),
     h("div", { class: "row" }, field("List", list), field("Tags", tags)),
     field("Notes", notes),
@@ -104,6 +110,11 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   if (!data) return;
   const d = String(data.get("date") ?? "");
   const tm = String(data.get("time") ?? "");
+  const minutes = parseDuration(String(data.get("estimate") ?? ""));
+  if (Number.isNaN(minutes)) {
+    toast("Write the estimate like 45m, 2h or 1h 30m.");
+    return;
+  }
   const input = {
     ...(task ? taskToInput(task) : { parent_id: t.parent_id }),
     title: String(data.get("title")),
@@ -113,6 +124,9 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
     priority: Number(data.get("priority") ?? 0),
     list_id: t.parent_id ? t.list_id : String(data.get("list") ?? "") || null,
     tags: String(data.get("tags") ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    start: String(data.get("start") ?? "") || null,
+    deadline: String(data.get("deadline") ?? "") || null,
+    estimate_minutes: minutes,
   };
   const ok = await attempt(() => (task ? api.taskUpdate(task.id, input) : api.taskCreate(input)));
   if (ok) await refresh();
@@ -131,6 +145,11 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
   });
   const meta = [
     t.due ? h("span", { class: `chip${!done && isOverdue(t.due) ? " overdue" : ""}` }, friendlyDue(t.due)) : null,
+    t.deadline ? h("span", { class: `chip${!done && isOverdue(t.deadline) ? " overdue" : ""}` },
+      `Deadline: ${friendlyDue(t.deadline)}`) : null,
+    t.start && !done && t.start.slice(0, 10) > ymd(new Date())
+      ? h("span", { class: "chip" }, `Starts: ${friendlyDue(t.start)}`) : null,
+    t.estimate_minutes ? h("span", { class: "chip", title: "Estimate" }, `~${formatDuration(t.estimate_minutes)}`) : null,
     t.rrule ? h("span", { class: "chip", title: t.rrule }, "↻ " + repeatLabel(t.rrule)) : null,
     ...t.tags.map((tag) => h("span", { class: "chip tag" }, `#${tag}`)),
     children.length ? h("span", { class: "chip" }, `${children.filter((c) => c.completed_at).length}/${children.length}`) : null,

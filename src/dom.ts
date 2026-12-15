@@ -192,3 +192,20 @@ export function repeatLabel(rule: string): string {
 
 /** Running on a phone (Android) rather than a desktop. */
 export const isPhone = /Android/i.test(navigator.userAgent);
+
+/** "1h 30m", "45m", "2h", "90" (minutes) → minutes; empty → null; unreadable → NaN. */
+export function parseDuration(text: string): number | null {
+  const s = text.trim().toLowerCase().replace(/\s+/g, "");
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return Number(s);
+  const m = /^(?:(\d+(?:[.,]\d+)?)h)?(?:(\d+)m(?:in)?)?$/.exec(s);
+  if (!m || (!m[1] && !m[2])) return NaN;
+  return Math.round(Number((m[1] ?? "0").replace(",", ".")) * 60 + Number(m[2] ?? 0));
+}
+
+/** 90 → "1h 30m". */
+export function formatDuration(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h ? `${h}h` : "", m ? `${m}m` : ""].filter(Boolean).join(" ") || "0m";
+}

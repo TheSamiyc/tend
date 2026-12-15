@@ -128,6 +128,11 @@ ALTER TABLE events ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
 -- An IANA time zone (e.g. America/New_York) the event's times are in; NULL
 -- means the device's own time, as before.
 ALTER TABLE events ADD COLUMN tz TEXT;
+-- Tasks: when work can start (it shows in Today from then), a hard
+-- deadline besides the planned due date, and an estimate in minutes.
+ALTER TABLE tasks ADD COLUMN start TEXT;
+ALTER TABLE tasks ADD COLUMN deadline TEXT;
+ALTER TABLE tasks ADD COLUMN estimate INTEGER;
 CREATE INDEX events_series ON events(series_id) WHERE series_id IS NOT NULL;
 "#,
 ];
