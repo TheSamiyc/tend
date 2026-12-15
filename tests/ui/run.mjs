@@ -253,10 +253,15 @@ async function drag(page, from, x, y) {
   await page.mouse.up();
 }
 
+/** The day and week grid scroll to 7 AM once drawn; positions are read after that. */
+const gridSettled = (page, days) => page.waitForFunction((n) =>
+  document.querySelectorAll(".grid-head .grid-day").length === n && document.querySelector(".grid-scroll")?.scrollTop > 0, days);
+
 test("Events and tasks can be dragged to a new time or day", async () => {
   const { page, errors } = await open();
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();
+  await gridSettled(page, 1);
   // A task's start time, two hours later (snapped to 15 minutes).
   const block = page.locator(".day-col .cal-item.timed", { hasText: "Write report" });
   const b = await block.boundingBox();
@@ -270,6 +275,7 @@ test("Events and tasks can be dragged to a new time or day", async () => {
 
   // One occurrence of a repeating event, to another day at the same time.
   await page.getByRole("button", { name: "Week", exact: true }).click();
+  await gridSettled(page, 7);
   const standup = page.locator(".day-col .cal-item.timed", { hasText: "Standup" });
   const own = await standup.evaluate((el) => el.closest(".day-col").dataset.day);
   const other = page.locator(`.day-col:not([data-day="${own}"])`).first();
