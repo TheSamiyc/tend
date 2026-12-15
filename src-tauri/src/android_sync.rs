@@ -96,7 +96,10 @@ pub fn enable(app: &AppHandle, id: &str, tree: &str, password: &str) -> Res<Prof
         let _ = fs::remove_dir_all(&base);
         return Err(Error::Invalid(format!("couldn't set up the sync folder: {e}")));
     }
-    state.profiles.lock().unwrap().set_sync_remote(id, Some(remote))
+    // Bound first: the lock guard must drop before `state` does.
+    #[allow(clippy::let_and_return)]
+    let p = state.profiles.lock().unwrap().set_sync_remote(id, Some(remote));
+    p
 }
 
 /// Add a profile from a sync folder another device made (`tree` is that folder).
@@ -111,13 +114,16 @@ pub fn join(app: &AppHandle, tree: &str, password: &str) -> Res<Profile> {
         .pull(&remote, &dir, &own)
         .map_err(|e| Error::Invalid(format!("couldn't read that folder: {e}")))
         .and_then(|()| state.profiles.lock().unwrap().join_sync(&dir, password));
-    match joined {
+    // Bound first: the lock guard must drop before `state` does.
+    #[allow(clippy::let_and_return)]
+    let out = match joined {
         Ok(p) => state.profiles.lock().unwrap().set_sync_remote(&p.id, Some(remote)),
         Err(e) => {
             let _ = fs::remove_dir_all(&dir);
             Err(e)
         }
-    }
+    };
+    out
 }
 
 /// Stop syncing. With `remove_copy`, this device's file leaves the sync folder first.

@@ -9,7 +9,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use chrono::{Local, NaiveDateTime};
+use chrono::NaiveDateTime;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
@@ -106,9 +106,9 @@ pub fn start(app: AppHandle, changes: Receiver<()>) {
 fn start_desktop(app: AppHandle) {
     std::thread::spawn(move || {
         let catch_up = chrono::Duration::minutes(CATCH_UP_MINUTES);
-        let mut since = Local::now().naive_local() - catch_up;
+        let mut since = chrono::Local::now().naive_local() - catch_up;
         loop {
-            let now = Local::now().naive_local();
+            let now = chrono::Local::now().naive_local();
             // After sleep, sum up what was missed in one notice instead of a flood.
             let (missed, from) = tend_core::split_gap(since, now, catch_up);
             if let Some((a, b)) = missed {
