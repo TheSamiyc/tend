@@ -370,6 +370,41 @@ main {
 .addon-info p { margin: var(--space-1) 0 0; }
 .addon-controls { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-end; }
 
+/* Habits: a row per habit, today's control on the left, the last 7 days on the right. */
+.visually-hidden {
+  position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.habits { display: flex; flex-direction: column; gap: var(--space-2); }
+.habit-list { list-style: none; margin: 0; padding: 0; }
+.habit { border-bottom: 1px solid var(--line); }
+.habit-main { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) 2px; }
+.habit-check { width: 18px; height: 18px; }
+.habit-count { display: flex; gap: 2px; flex: none; }
+.habit-body { flex: 1; text-align: left; display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: var(--space-1) var(--space-2); }
+.habit-name { overflow-wrap: anywhere; font-weight: 500; }
+.habit.done .habit-name { color: var(--muted); }
+.habit-meta { font-size: var(--text-xs); color: var(--muted); }
+.habit-week { display: flex; gap: var(--space-1); flex: none; }
+.habit-day {
+  width: 28px; height: 28px; min-height: 0; padding: 0; border-radius: 50%;
+  font-size: var(--text-xs); color: var(--muted); border: 1px solid transparent;
+}
+.habit-day.off { opacity: .5; }
+.habit-day.open, .habit-day.missed { border-color: var(--line-strong); }
+.habit-day.missed { color: var(--text); }
+.habit-day.partial { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-text); }
+.habit-day.done { background: var(--accent-fill); color: var(--on-accent); }
+.habit-day.today { font-weight: 700; outline: 2px solid var(--accent-soft); outline-offset: 1px; }
+.day-toggles { display: flex; gap: var(--space-1); flex-wrap: wrap; border: 0; padding: 0; margin: 0; }
+.day-toggle {
+  display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--control);
+  padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); cursor: pointer;
+}
+.day-toggle:has(input:checked) { border-color: var(--accent-text); background: var(--accent-soft); }
+.every-n { align-items: center; }
+.every-n input { width: 5rem; }
+
 /* ===== 4. Phones, motion, contrast themes ===== */
 
 @media (max-width: 720px) {
@@ -404,6 +439,12 @@ main {
   .agenda .cal-item { min-height: 44px; line-height: 1.3; white-space: normal; padding-block: var(--space-2); }
   .check input, .radio input { width: 20px; height: 20px; }
   #addon-host { left: 0; top: calc(var(--control) + var(--space-1) + env(safe-area-inset-top)); }
+  /* Habits: the week gets its own line with full-size day buttons. */
+  .habit-main { flex-wrap: wrap; }
+  .habit-body { min-height: 44px; justify-content: center; }
+  .habit-check { width: 22px; height: 22px; margin: 11px; }
+  .habit-week { flex-basis: 100%; justify-content: space-between; }
+  .habit-day { flex: 1; max-width: 44px; height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -417,5 +458,7 @@ main {
   }
   button.primary, .cal-item.all-day { border: 1px solid ButtonText; }
   .glyph { stroke: currentColor; }
+  .habit-day { border-color: ButtonText; }
+  .habit-day.done { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .dot { forced-color-adjust: none; }
 }

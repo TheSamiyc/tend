@@ -72,7 +72,7 @@ export interface Reminder {
   body: string;
   /** When it reminded, local time. */
   at: string;
-  kind: "task" | "event";
+  kind: "task" | "event" | "habit";
   item_id: string;
   item_when: string;
 }
@@ -88,6 +88,51 @@ export interface List {
   id: string;
   name: string;
   color: string | null;
+}
+
+export type HabitKind = "check" | "count" | "duration";
+
+export interface Habit {
+  id: string;
+  name: string;
+  kind: HabitKind;
+  /** The day's goal: 1 for a check, else the count or minutes. */
+  target: number;
+  unit: string;
+  color: string | null;
+  remind_at: string | null;
+  archived: boolean;
+  /** The repeat rule in use from today on. */
+  rrule: string;
+  created_at: string;
+}
+
+export interface HabitInput {
+  name: string;
+  kind: HabitKind;
+  target: number | null;
+  unit: string;
+  color: string | null;
+  remind_at: string | null;
+  archived: boolean;
+  rrule: string | null;
+}
+
+export interface HabitDay {
+  date: string;
+  scheduled: boolean;
+  value: number | null;
+  done: boolean;
+}
+
+export interface HabitStatus {
+  habit: Habit;
+  today: HabitDay;
+  streak: number;
+  best_streak: number;
+  /** The last 7 days, today last. */
+  week: HabitDay[];
+  rate_30: number | null;
 }
 
 export interface Task {
@@ -282,6 +327,14 @@ export const api = {
   tasksBulkComplete: (ids: string[]) => invoke<Task[]>("tasks_bulk_complete", { ids }),
   tasksBulkDelete: (ids: string[]) => invoke<void>("tasks_bulk_delete", { ids }),
   tasksBulkRestore: (ids: string[]) => invoke<Task[]>("tasks_bulk_restore", { ids }),
+  habitStatuses: () => invoke<HabitStatus[]>("habit_statuses"),
+  habitsAll: () => invoke<Habit[]>("habits_all"),
+  habitCreate: (input: HabitInput) => invoke<Habit>("habit_create", { input }),
+  habitUpdate: (id: string, input: HabitInput) => invoke<Habit>("habit_update", { id, input }),
+  habitDelete: (id: string) => invoke<void>("habit_delete", { id }),
+  habitRestore: (id: string) => invoke<void>("habit_restore", { id }),
+  /** null clears the day. */
+  habitLog: (id: string, date: string, value: number | null) => invoke<HabitDay>("habit_log", { id, date, value }),
   templates: () => invoke<Template[]>("templates"),
   templateFromTask: (taskId: string, name: string) => invoke<Template>("template_from_task", { taskId, name }),
   templateUse: (id: string, listId: string | null) => invoke<Task>("template_use", { id, listId }),
