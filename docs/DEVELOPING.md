@@ -67,3 +67,25 @@ devices (Google Drive, OneDrive, Syncthing...). See `crates/tend-core/src/sync.r
   minute, and refreshes the window when another device's edits arrive.
 - The derived key is kept in the app's data folder (`keys/<profile>.key`) so
   sync runs without asking. Moving it to the system keychain is a later step.
+
+## Claude (MCP)
+
+`crates/tend-mcp` is a small MCP server over stdio. The app runs it with
+`tend --mcp`, so connecting Claude needs nothing extra: Settings → Claude in
+the app shows the exact snippet for Claude Desktop's config. For Claude Code:
+
+```sh
+claude mcp add tend -- "C:\Program Files\tend\tend.exe" --mcp
+```
+
+Tools: `list_profiles`, `agenda`, `list_tasks`, `list_lists`, `create_list`,
+`create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
+`create_event`, `update_event`, `delete_event`. Every tool takes an optional
+`profile` (name or id) and defaults to the profile open in the app.
+
+Only profiles with "Let Claude see this profile" are visible; others act as
+if they don't exist. The server reads the same data folder as the app
+(override with `--data-dir` or `TEND_DATA_DIR`), and the app notices its
+edits within two seconds and refreshes.
+
+For development: `cargo run -p tend-mcp -- --data-dir <folder>`.

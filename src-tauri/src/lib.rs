@@ -243,6 +243,35 @@ fn settings_set(app: tauri::AppHandle, state: State<AppState>, settings: Setting
     Ok(settings)
 }
 
+/// The snippet to paste into Claude Desktop's config to connect tend.
+#[tauri::command]
+fn mcp_config() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let cfg = serde_json::json!({
+        "mcpServers": { "tend": { "command": exe.to_string_lossy(), "args": ["--mcp"] } }
+    });
+    serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
+}
+
+/// Notice edits made outside the app (by Claude through MCP, or by sync) and
+/// refresh the window; also let sync and reminders know.
+fn watch_external_changes(app: tauri::AppHandle) {
+    use tauri::Emitter;
+    std::thread::spawn(move || {
+        let mut last = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let state = app.state::<AppState>();
+            let Ok(v) = state.store.lock().unwrap().data_version() else { continue };
+            if last.is_some_and(|l| l != v) {
+                let _ = app.emit("data-changed", ());
+                state.changed();
+            }
+            last = Some(v);
+        }
+    });
+}
+
 /// Show a sample notification, so you can check they work.
 #[tauri::command]
 fn notification_test(app: tauri::AppHandle) -> Result<(), String> {
@@ -349,6 +378,7 @@ pub fn run() {
             }
             reminders::start(app.handle().clone(), remind_rx);
             sync::start(app.handle().clone(), sync_rx);
+            watch_external_changes(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -391,6 +421,7 @@ pub fn run() {
             settings_get,
             settings_set,
             notification_test,
+            mcp_config,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tend");

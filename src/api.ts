@@ -105,6 +105,7 @@ export const api = {
   settingsGet: () => invoke<Settings>("settings_get"),
   settingsSet: (settings: Settings) => invoke<Settings>("settings_set", { settings }),
   notificationTest: () => invoke<void>("notification_test"),
+  mcpConfig: () => invoke<string>("mcp_config"),
 
   profiles: () => invoke<ProfilesView>("profiles"),
   profileCreate: (name: string, sync: SyncMode) => invoke<Profile>("profile_create", { name, sync }),
