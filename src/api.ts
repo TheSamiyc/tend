@@ -49,7 +49,35 @@ export interface Profile {
   notify: boolean;
   sync_id: string | null;
   last_synced: string | null;
+  /** This profile's own reminder times; null or missing: the app's. */
+  reminders?: ReminderSettings | null;
 }
+
+export interface ReminderSettings {
+  enabled: boolean;
+  event_lead_minutes: number;
+  /** When date-only tasks and all-day events remind, HH:MM. */
+  day_start: string;
+}
+
+/**
+ * An item's own reminders: minutes before it is due or starts (before the
+ * start of its day, for date-only items). null: the profile's default. []: none.
+ */
+export type Offsets = number[] | null;
+
+export interface Reminder {
+  key: string;
+  title: string;
+  body: string;
+  /** When it reminded, local time. */
+  at: string;
+  kind: "task" | "event";
+  item_id: string;
+  item_when: string;
+}
+
+export type SnoozeChoice = "10m" | "1h" | "3h" | "tomorrow";
 
 export interface ProfilesView {
   active: string;
@@ -79,6 +107,7 @@ export interface Task {
   /** A hard deadline, besides the planned due date. */
   deadline?: string | null;
   estimate_minutes?: number | null;
+  reminders?: Offsets;
 }
 
 export type DueFilter = "any" | "overdue" | "today" | "week" | "dated" | "undated";
@@ -126,6 +155,7 @@ export interface TemplateSpec {
   due_in_days: number | null;
   due_time: string | null;
   subtasks: string[];
+  reminders?: Offsets;
 }
 
 export interface Template {
@@ -146,6 +176,8 @@ export interface TaskInput {
   start?: string | null;
   deadline?: string | null;
   estimate_minutes?: number | null;
+  /** Always send it: left out, it means the profile's default. */
+  reminders: Offsets;
 }
 
 export interface CalEvent {
@@ -163,6 +195,7 @@ export interface CalEvent {
   recurrence_id?: string | null;
   /** IANA time zone of start and end; null means the device's own time. */
   tz?: string | null;
+  reminders?: Offsets;
 }
 
 export interface EventInput {
@@ -174,6 +207,8 @@ export interface EventInput {
   all_day?: boolean;
   rrule?: string | null;
   tz?: string | null;
+  /** Always send it: left out, it means the profile's default. */
+  reminders: Offsets;
 }
 
 export interface Occurrence {
@@ -197,7 +232,7 @@ export interface ImportSummary {
 }
 
 export interface Settings {
-  reminders: { enabled: boolean; event_lead_minutes: number; day_start: string };
+  reminders: ReminderSettings;
   close_to_tray: boolean;
   autostart: boolean;
 }
@@ -219,6 +254,11 @@ export const api = {
   settingsGet: () => invoke<Settings>("settings_get"),
   settingsSet: (settings: Settings) => invoke<Settings>("settings_set", { settings }),
   notificationTest: () => invoke<void>("notification_test"),
+  reminderDefaults: () => invoke<ReminderSettings>("reminder_defaults"),
+  remindersRecent: () => invoke<Reminder[]>("reminders_recent"),
+  /** Returns when it comes back, local time. */
+  reminderSnooze: (reminder: Reminder, choice: SnoozeChoice) => invoke<string>("reminder_snooze", { reminder, choice }),
+  reminderDismiss: (key: string) => invoke<void>("reminder_dismiss", { key }),
   mcpConfig: () => invoke<string>("mcp_config"),
 
   profiles: () => invoke<ProfilesView>("profiles"),
@@ -293,5 +333,13 @@ export function taskToInput(t: Task): TaskInput {
     start: t.start ?? null,
     deadline: t.deadline ?? null,
     estimate_minutes: t.estimate_minutes ?? null,
+    reminders: t.reminders ?? null,
+  };
+}
+
+export function eventToInput(e: CalEvent): EventInput {
+  return {
+    title: e.title, notes: e.notes, location: e.location, start: e.start, end: e.end, all_day: e.all_day,
+    rrule: e.rrule, tz: e.tz ?? null, reminders: e.reminders ?? null,
   };
 }

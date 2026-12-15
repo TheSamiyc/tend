@@ -490,6 +490,12 @@ fn active_reminder_settings(state: &State<AppState>) -> Res<tend_core::ReminderS
     Ok(state.profiles.lock().unwrap().active()?.reminder_settings(&app))
 }
 
+/// The reminder times that apply to the open profile.
+#[tauri::command]
+fn reminder_defaults(state: State<AppState>) -> Res<tend_core::ReminderSettings> {
+    active_reminder_settings(&state)
+}
+
 /// The open profile's reminders of the last day, newest first, to act on.
 #[tauri::command]
 fn reminders_recent(state: State<AppState>) -> Res<Vec<tend_core::Reminder>> {
@@ -738,6 +744,7 @@ pub fn run() {
             settings_get,
             settings_set,
             notification_test,
+            reminder_defaults,
             reminders_recent,
             reminder_snooze,
             reminder_dismiss,

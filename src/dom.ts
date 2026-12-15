@@ -53,8 +53,14 @@ export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
   }
 }
 
-/** A modal dialog with a form. Resolves with the form data, or null if cancelled. */
-export function dialog(title: string, body: Node[], submitLabel = "Save", extra?: Node): Promise<FormData | null> {
+/**
+ * A modal dialog with a form. Resolves with the form data, or null if
+ * cancelled. `cancel: false` leaves out the Cancel button, for a dialog that
+ * only shows things (Escape still closes it).
+ */
+export function dialog(
+  title: string, body: Node[], submitLabel = "Save", extra?: Node, cancel = true,
+): Promise<FormData | null> {
   return new Promise((resolve) => {
     const form = h("form", { method: "dialog", class: "dialog-form" },
       h("h2", {}, title),
@@ -62,7 +68,7 @@ export function dialog(title: string, body: Node[], submitLabel = "Save", extra?
       h("div", { class: "dialog-actions" },
         extra ?? null,
         h("span", { class: "spacer" }),
-        h("button", { type: "button", class: "ghost", onclick: () => close(null) }, "Cancel"),
+        cancel ? h("button", { type: "button", class: "ghost", onclick: () => close(null) }, "Cancel") : null,
         h("button", { type: "submit", class: "primary" }, submitLabel),
       ),
     );

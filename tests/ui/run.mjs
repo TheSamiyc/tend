@@ -274,6 +274,7 @@ test("Events and tasks can be dragged to a new time or day", async () => {
   assert((await page.locator("dialog[open]").count()) === 0, "a drag must not open the task");
 
   // One occurrence of a repeating event, to another day at the same time.
+  await page.evaluate(() => { window.__standupReminders = [5, 60]; });
   await page.getByRole("button", { name: "Week", exact: true }).click();
   await gridSettled(page, 7);
   const standup = page.locator(".day-col .cal-item.timed", { hasText: "Standup" });
@@ -290,6 +291,7 @@ test("Events and tasks can be dragged to a new time or day", async () => {
   assert(edit.args.input.start === `${otherDay}T09:00` && edit.args.input.end === `${otherDay}T09:30`,
     `occurrence moved to ${edit.args.input.start}–${edit.args.input.end}`);
   assert(edit.args.input.rrule === null, "a moved occurrence doesn't repeat");
+  assert(JSON.stringify(edit.args.input.reminders) === "[5,60]", "its reminders move with it");
 
   // A task due on a day, to another day in the month view.
   await page.getByRole("button", { name: "Month" }).click();
@@ -494,6 +496,96 @@ test("An event can keep its own time zone", async () => {
   assert(!(await page.getByLabel("Time zone").isVisible()), "time zone field should hide for all-day events");
 });
 
+test("A task can have its own reminders", async () => {
+  const { page, errors } = await open();
+  await page.getByText("Water plants").click();
+  await page.getByRole("heading", { name: "Edit task" }).waitFor();
+  const mode = page.getByRole("combobox", { name: "Reminders" });
+  assert((await mode.inputValue()) === "default", "the profile's default to start with");
+  assert((await mode.locator("option:checked").textContent()) === "Default (on the day at 9:00 AM)", await mode.locator("option:checked").textContent());
+  await mode.selectOption("custom");
+  await page.getByText("On the day", { exact: true }).waitFor();
+  await page.getByRole("combobox", { name: "Add a reminder" }).selectOption({ label: "1 day before" });
+  await page.getByRole("combobox", { name: "Add a reminder" }).selectOption({ label: "1 week before" });
+  await page.getByRole("button", { name: "Remove reminder: On the day" }).click();
+  // With a time, the labels are about the time.
+  await page.getByLabel("Time (optional)").fill("14:30");
+  await page.getByRole("combobox", { name: "Add a reminder" }).selectOption({ label: "At the time" });
+  await page.getByRole("button", { name: "Remove reminder: At the time" }).waitFor();
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_update"));
+  let [c] = await calls(page, "task_update");
+  assert(JSON.stringify(c.args.input.reminders) === "[0,1440,10080]", JSON.stringify(c.args.input.reminders));
+
+  await page.getByText("Water plants").click();
+  await page.getByRole("combobox", { name: "Reminders" }).selectOption("none");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "task_update").length === 2);
+  c = (await calls(page, "task_update"))[1];
+  assert(JSON.stringify(c.args.input.reminders) === "[]", "None is an empty list, not the default");
+  // Quick add leaves reminders to the profile.
+  await page.getByLabel("Add a task").fill("Call mum");
+  await page.getByLabel("Add a task").press("Enter");
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_create"));
+  assert((await calls(page, "task_create"))[0].args.input.reminders === null, "quick add: default");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Events keep their reminders when edited or moved", async () => {
+  const { page } = await open();
+  await openStandup(page);
+  const mode = page.getByRole("combobox", { name: "Reminders" });
+  assert((await mode.locator("option:checked").textContent()) === "Default (10 min before)", "event default");
+  await mode.selectOption("custom");
+  await page.getByText("10 min before", { exact: true }).waitFor();
+  await page.getByRole("combobox", { name: "Add a reminder" }).selectOption({ label: "1 hour before" });
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save" }).last().click(); // only this event
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_edit_occurrence"));
+  const [c] = await calls(page, "event_edit_occurrence");
+  assert(JSON.stringify(c.args.input.reminders) === "[10,60]", JSON.stringify(c.args.input));
+});
+
+test("Recent reminders can be snoozed, finished and put away", async () => {
+  const { page, errors } = await open([], { reducedMotion: "reduce" });
+  const nav = page.getByRole("button", { name: /^Reminders/ });
+  assert((await nav.textContent()).includes("2"), "the sidebar counts them");
+  await nav.click();
+  const d = page.locator("dialog[open]");
+  await d.getByRole("heading", { name: "Reminders" }).waitFor();
+  const problems = await axeProblems(page, "dialog[open]");
+  assert(problems.length === 0, problems.join(" | "));
+  assert((await d.locator(".reminder-row").count()) === 2, "both listed");
+  assert((await d.getByRole("button", { name: "Done" }).count()) === 1, "only tasks can be finished");
+  await d.getByRole("combobox", { name: 'Snooze "Standup"' }).selectOption("1h");
+  await page.getByText('"Standup" will remind you again').waitFor();
+  const [s] = await calls(page, "reminder_snooze");
+  assert(s.args.choice === "1h" && s.args.reminder.item_id === "e1", JSON.stringify(s.args));
+  await d.getByRole("button", { name: "Done" }).click();
+  await page.getByText('Finished "Water plants".').waitFor();
+  assert((await calls(page, "task_complete"))[0].args.id === "t1", "the task is completed");
+  assert((await calls(page, "reminder_dismiss"))[0].args.key.startsWith("task:t1:"), "and put away");
+  await d.getByText("Nothing to deal with.").waitFor();
+  await d.getByRole("button", { name: "Close" }).click();
+  await page.waitForFunction(() => !document.querySelector(".nav-item .count"));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A profile can have its own reminder times", async () => {
+  const { page } = await open();
+  await page.getByRole("button", { name: "Profile settings" }).click();
+  const own = page.getByLabel("Use its own reminder times instead of the app's");
+  assert(!(await page.getByLabel("Remind before events (minutes)").isVisible()), "hidden until chosen");
+  await own.check();
+  await page.getByLabel("Remind before events (minutes)").fill("30");
+  await page.getByLabel("Remind about all-day items at").fill("07:15");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "profile_update"));
+  const [c] = await calls(page, "profile_update");
+  const r = c.args.profile.reminders;
+  assert(r && r.event_lead_minutes === 30 && r.day_start === "07:15", JSON.stringify(r));
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
@@ -581,6 +673,11 @@ test("On a phone every control is big enough to tap", async () => {
   await page.locator(".agenda").waitFor();
   problems.push(...await small("agenda"));
   await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: /^Reminders/ }).click();
+  await page.locator(".reminder-row").first().waitFor();
+  problems.push(...await small("reminders"));
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Profile settings" }).click();
   await page.getByRole("heading", { name: "Profile settings" }).waitFor();
   problems.push(...await small("profile settings"));
@@ -588,16 +685,19 @@ test("On a phone every control is big enough to tap", async () => {
 });
 
 let failed = 0;
-for (const t of tests) {
+// UI_TESTS=word runs only the tests whose name contains it.
+const only = process.env.UI_TESTS?.toLowerCase();
+for (const t of tests.filter((x) => !only || x.name.toLowerCase().includes(only))) {
   try {
     await t.fn();
     console.log(`ok   ${t.name}`);
   } catch (e) {
     failed++;
-    console.log(`FAIL ${t.name}\n     ${e.message.split("\n")[0]}`);
+    console.log(`FAIL ${t.name}\n     ${(process.env.UI_VERBOSE ? e.stack : e.message.split("\n")[0])}`);
   }
 }
 await browser.close();
 stopServer();
-console.log(`${tests.length - failed} passed, ${failed} failed`);
+const ran = tests.filter((x) => !only || x.name.toLowerCase().includes(only)).length;
+console.log(`${ran - failed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -10,6 +10,7 @@ import { renderCalendar } from "./calendar";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { applyAccent, DEFAULT_COLOR } from "./theme";
+import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDialog } from "./reminders";
 
 export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "addon"; id: string };
 
@@ -54,6 +55,7 @@ export async function reloadAddons() {
 /** Reload everything from the active profile and redraw. */
 export async function refresh() {
   const [profiles, lists, tags, filters] = await Promise.all([api.profiles(), api.lists(), api.tags(), api.filters()]);
+  await Promise.all([loadReminderDefaults(), loadRecentReminders()]);
   const switched = profiles.active !== addonsProfile;
   state.profiles = profiles;
   state.lists = lists;
@@ -126,7 +128,7 @@ async function settingsDialog() {
     ...(snippet ? claudeSection(snippet) : []),
   ].filter(Boolean) as Node[]);
   if (!data) return;
-  await attempt(() => api.settingsSet({
+  await attemptThen(() => api.settingsSet({
     reminders: {
       enabled: data.get("enabled") === "on",
       event_lead_minutes: Math.max(0, Number(data.get("lead") ?? 10)),
@@ -134,7 +136,29 @@ async function settingsDialog() {
     },
     close_to_tray: data.get("tray") === "on",
     autostart: data.get("autostart") === "on",
-  }));
+  }), loadReminderDefaults);
+}
+
+async function attemptThen<T>(fn: () => Promise<T>, then: () => unknown) {
+  if ((await attempt(fn)) !== undefined) await then();
+}
+
+/** A profile's own reminder times, or the app's. */
+function reminderTimesSection(existing?: Profile): { nodes: Node[]; read: (data: FormData) => Profile["reminders"] } {
+  const own = existing?.reminders ?? null;
+  const ownBox = h("input", { type: "checkbox", name: "own_times", checked: !!own });
+  const lead = h("input", { name: "p_lead", type: "number", min: 0, max: 1440, value: String(own?.event_lead_minutes ?? 10) });
+  const dayStart = h("input", { name: "p_day_start", type: "time", value: own?.day_start ?? "09:00" });
+  const fields = h("div", { class: "row" }, field("Remind before events (minutes)", lead), field("Remind about all-day items at", dayStart));
+  const sync = () => { fields.hidden = !ownBox.checked; };
+  ownBox.addEventListener("change", sync);
+  sync();
+  return {
+    nodes: [h("label", { class: "check" }, ownBox, h("span", {}, "Use its own reminder times instead of the app's")), fields],
+    read: (data) => data.get("own_times") === "on"
+      ? { enabled: true, event_lead_minutes: Math.max(0, Number(data.get("p_lead") ?? 10)), day_start: String(data.get("p_day_start") || "09:00") }
+      : null,
+  };
 }
 
 /** Sync status and actions inside the profile settings dialog. */
@@ -167,6 +191,7 @@ async function profileDialog(existing?: Profile) {
   const color = h("input", { name: "color", type: "color", value: existing?.color ?? DEFAULT_COLOR });
   const claude = h("input", { type: "checkbox", name: "claude", checked: existing?.claude_access ?? false });
   const notify = h("input", { type: "checkbox", name: "notify", checked: existing?.notify ?? true });
+  const times = reminderTimesSection(existing);
   let deleted = false;
   const del = existing && state.profiles!.profiles.length > 1
     ? h("button", { type: "button", class: "danger", onclick: async (e: Event) => {
@@ -184,6 +209,7 @@ async function profileDialog(existing?: Profile) {
     field("Color", color),
     existing ? syncSection(existing) : h("p", { class: "hint" }, "New profiles start local only: their data never leaves this device. You can turn on sync later in the profile's settings."),
     h("label", { class: "check" }, notify, h("span", {}, "Show reminders from this profile")),
+    ...times.nodes,
     h("label", { class: "check" }, claude, h("span", {}, "Let Claude see this profile")),
   ], existing ? "Save" : "Create", del);
   if (deleted && existing) {
@@ -199,6 +225,7 @@ async function profileDialog(existing?: Profile) {
       color: String(data.get("color")),
       claude_access: data.get("claude") === "on",
       notify: data.get("notify") === "on",
+      reminders: times.read(data),
     }));
   } else {
     const p = await attempt(() => api.profileCreate(String(data.get("name")), "local"));
@@ -208,6 +235,7 @@ async function profileDialog(existing?: Profile) {
       color: String(data.get("color")),
       claude_access: data.get("claude") === "on",
       notify: data.get("notify") === "on",
+      reminders: times.read(data),
     });
     stopAddons();
     await api.profileSwitch(p.id);
@@ -269,6 +297,15 @@ function sidebar(): HTMLElement {
       nav("Upcoming", isTasks("upcoming"), () => go({ kind: "tasks", filter: { kind: "upcoming" } })),
       nav("All tasks", isTasks("all"), () => go({ kind: "tasks", filter: { kind: "all" } })),
       nav("Calendar", v.kind === "calendar", () => go({ kind: "calendar" })),
+      nav("Reminders", false, () => {
+        // On a phone, the menu closes behind it.
+        state.navOpen = false;
+        render();
+        remindersDialog(refresh);
+      },
+        recentReminders().length
+          ? h("span", { class: "count", "aria-label": `${recentReminders().length} to deal with` }, String(recentReminders().length))
+          : undefined),
     ),
     h("div", { class: "nav-heading" },
       h("span", {}, "Lists"),
@@ -326,6 +363,15 @@ attempt(refresh);
 startUpdateChecks();
 // The accent's text and fill colors depend on light or dark mode.
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => render());
+// A reminder was shown: update the count beside Reminders. On phones the
+// system shows them, so look again every minute.
+async function recheckReminders() {
+  const before = recentReminders().map((r) => r.key).join();
+  const now = (await loadRecentReminders()).map((r) => r.key).join();
+  if (now !== before) render();
+}
+listen("reminders-changed", () => recheckReminders());
+setInterval(recheckReminders, 60_000);
 // Another device's edits arrived for the open profile.
 listen("data-changed", () => attempt(refresh));
 addEventListener("tend-data-changed", () => attempt(refresh));

@@ -1,4 +1,5 @@
-import { api, Occurrence, Task, taskToInput } from "./api";
+import { api, eventToInput, Occurrence, Task, taskToInput } from "./api";
+import { reminderField } from "./reminders";
 import {
   addDays, attempt, chooseDialog, closeDialogOf, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek,
   isPhone, toast, ymd, ymdhm,
@@ -110,7 +111,11 @@ export async function editEvent(occ: Occurrence | null, day?: Date, hour?: numbe
     startTime.disabled = endTime.disabled = allDayBox.checked;
     tzField.hidden = allDayBox.checked;
   };
-  allDayBox.addEventListener("change", syncTimes);
+  const remind = reminderField(ev?.reminders, "event", () => allDayBox.checked);
+  allDayBox.addEventListener("change", () => {
+    syncTimes();
+    remind.refresh();
+  });
   syncTimes();
 
   let removed = false;
@@ -132,6 +137,7 @@ export async function editEvent(occ: Occurrence | null, day?: Date, hour?: numbe
     h("div", { class: "row" },
       field("Ends", h("input", { name: "end_date", type: "date", required: true, value: ymd(endDt) })), field("", endTime)),
     tzField, zoneList(), where,
+    remind.el,
     own ? h("p", { class: "hint" }, "This occurrence was changed on its own, so it doesn't repeat.")
       : field("Repeat", repeatSelect("rrule", ev?.rrule ?? null)),
     field("Location", h("input", { name: "location", value: ev?.location ?? "" })),
@@ -157,6 +163,7 @@ export async function editEvent(occ: Occurrence | null, day?: Date, hour?: numbe
     end: isAllDay ? ymd(addDays(parseLocal(ed), 1)) : `${ed}T${endTime.value || "10:00"}`,
     rrule: own ? null : String(data.get("rrule") ?? "") || null,
     tz: zone || null,
+    reminders: remind.value(),
   };
   let save: () => Promise<unknown>;
   if (!ev) {
@@ -247,7 +254,7 @@ const moveTime = (s: string, m: Move, allDay: boolean) => {
 async function moveEvent(o: Occurrence, m: Move) {
   const ev = o.event;
   const input = {
-    title: ev.title, notes: ev.notes, location: ev.location, all_day: ev.all_day, rrule: ev.rrule, tz: ev.tz,
+    ...eventToInput(ev),
     start: moveTime(ev.start, m, ev.all_day), end: ev.end ? moveTime(ev.end, m, ev.all_day) : null,
   };
   const before = { ...input, start: ev.start, end: ev.end };
