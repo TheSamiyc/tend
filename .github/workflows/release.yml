@@ -1,0 +1,68 @@
+name: Release
+
+# Publish a new version: Actions → Release → Run workflow, and type the
+# version (for example 0.2.0). This builds the Windows installer, signs it
+# for the in-app updater, and publishes a GitHub release with latest.json,
+# which installed copies of tend check for updates.
+#
+# Needs two repository secrets (Settings → Secrets and variables → Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           the updater private key
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+# The matching public key is in src-tauri/tauri.conf.json.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, like 0.2.0 (must be higher than the last one)
+        required: true
+      notes:
+        description: What's new (shown in the update prompt)
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        shell: bash
+        run: |
+          if ! [[ "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like 1.2.3"; exit 1
+          fi
+      - name: Set the version
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/tauri.conf.json";
+            const c = JSON.parse(fs.readFileSync(p, "utf8"));
+            c.version = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");
+          ' "${{ inputs.version }}"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v${{ inputs.version }}
+          releaseName: tend ${{ inputs.version }}
+          releaseBody: ${{ inputs.notes }}
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          # The updater uses the NSIS installer.
+          updaterJsonPreferNsis: true

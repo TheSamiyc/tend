@@ -1,0 +1,58 @@
+// New versions: a quiet check after start and twice a day, and a button in Settings.
+import { invoke } from "@tauri-apps/api/core";
+import { dialog, h, isPhone, toast } from "./dom";
+
+interface UpdateInfo {
+  version: string;
+  current: string;
+  notes: string | null;
+}
+
+let asking = false;
+
+/** Look for a newer version and offer it. `manual` also reports "up to date" and errors. */
+export async function checkForUpdates(manual: boolean) {
+  if (asking) return;
+  let update: UpdateInfo | null;
+  try {
+    update = await invoke<UpdateInfo | null>("update_check");
+  } catch (e) {
+    if (manual) toast(`Couldn't check for updates: ${e}`);
+    return;
+  }
+  if (!update) {
+    if (manual) toast("tend is up to date.");
+    return;
+  }
+  asking = true;
+  const ok = await dialog(`tend ${update.version} is available`, [
+    h("p", {}, `You have ${update.current}. Updating takes a few seconds and restarts tend. Your tasks and settings stay as they are.`),
+    update.notes ? h("pre", { class: "snippet" }, update.notes) : null,
+  ].filter(Boolean) as Node[], "Update now");
+  asking = false;
+  if (!ok) return;
+  toast("Downloading the update…");
+  try {
+    await invoke("update_install");
+  } catch (e) {
+    toast(`The update didn't install: ${e}`);
+  }
+}
+
+/** Check shortly after start, then every 12 hours (desktop only). */
+export function startUpdateChecks() {
+  if (isPhone) return;
+  setTimeout(() => checkForUpdates(false), 15_000);
+  setInterval(() => checkForUpdates(false), 12 * 60 * 60 * 1000);
+}
+
+/** The Updates part of Settings. */
+export async function updatesSection(): Promise<Node[]> {
+  if (isPhone) return [];
+  const version = await invoke<string>("app_version").catch(() => "");
+  return [
+    h("h3", {}, "Updates"),
+    h("p", { class: "hint" }, `You have tend ${version}. tend checks for new versions on its own and asks before installing.`),
+    h("button", { type: "button", class: "ghost", onclick: () => checkForUpdates(true) }, "Check for updates"),
+  ];
+}

@@ -89,3 +89,26 @@ if they don't exist. The server reads the same data folder as the app
 edits within two seconds and refreshes.
 
 For development: `cargo run -p tend-mcp -- --data-dir <folder>`.
+
+## Releases and updates
+
+Installed copies of tend (Windows) check
+`https://github.com/TheSamiyc/tend/releases/latest/download/latest.json`
+shortly after starting and every 12 hours, and offer to install a newer
+version. Settings → Updates has a "Check for updates" button too. An update
+only installs if it is signed with the updater key; the public half is in
+`tauri.conf.json` under `plugins.updater.pubkey`.
+
+To publish a version: Actions → **Release** → Run workflow, enter the version
+(higher than the last one, like `0.2.0`) and optional notes. The workflow
+builds and signs the installer and publishes the GitHub release with
+`latest.json`. It needs the repository secrets `TAURI_SIGNING_PRIVATE_KEY`
+and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Releases have to be downloadable
+without signing in, so the repository must be public.
+
+If the private key is lost, make a new pair with `npx tauri signer generate`,
+put the new public key in `tauri.conf.json`, and everyone has to install the
+next version by hand once.
+
+CI builds (`ci.yml`) skip the signed update files using
+`src-tauri/tauri.ci.conf.json`, so they don't need the key.

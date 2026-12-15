@@ -4,6 +4,7 @@
 mod reminders;
 mod settings;
 mod sync;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -243,6 +244,12 @@ fn settings_set(app: tauri::AppHandle, state: State<AppState>, settings: Setting
     Ok(settings)
 }
 
+/// This build's version, e.g. "0.1.0".
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
 /// The snippet to paste into Claude Desktop's config to connect tend.
 #[tauri::command]
 fn mcp_config() -> Result<String, String> {
@@ -342,7 +349,8 @@ pub fn run() {
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::LaunchAgent,
                 Some(vec![desktop::HIDDEN_ARG]),
-            ));
+            ))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
     let (sync_tx, sync_rx) = std::sync::mpsc::channel();
     let (remind_tx, remind_rx) = std::sync::mpsc::channel();
@@ -422,6 +430,9 @@ pub fn run() {
             settings_set,
             notification_test,
             mcp_config,
+            app_version,
+            updates::update_check,
+            updates::update_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tend");

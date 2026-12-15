@@ -4,6 +4,7 @@ import { attempt, dialog, field, h, isPhone, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced } from "./sync";
 import { renderTasks, TaskFilter } from "./tasks";
 import { renderCalendar } from "./calendar";
+import { startUpdateChecks, updatesSection } from "./updates";
 
 export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" };
 
@@ -69,6 +70,7 @@ async function settingsDialog() {
   const s = await attempt(() => api.settingsGet());
   if (!s) return;
   const snippet = isPhone ? null : await attempt(() => api.mcpConfig());
+  const updates = await updatesSection();
   const check = (name: string, on: boolean, label: string) =>
     h("label", { class: "check" }, h("input", { type: "checkbox", name, checked: on }), h("span", {}, label));
   const data = await dialog("Settings", [
@@ -83,6 +85,7 @@ async function settingsDialog() {
     isPhone ? null : h("h3", {}, "App"),
     isPhone ? null : check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
     isPhone ? null : check("autostart", s.autostart, "Start tend when you sign in"),
+    ...updates,
     ...(snippet ? claudeSection(snippet) : []),
   ].filter(Boolean) as Node[]);
   if (!data) return;
@@ -250,6 +253,7 @@ async function render() {
 }
 
 attempt(refresh);
+startUpdateChecks();
 // Another device's edits arrived for the open profile.
 listen("data-changed", () => attempt(refresh));
 listen<SyncError[]>("sync-status", (e) => {
