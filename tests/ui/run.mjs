@@ -49,6 +49,24 @@ test("Stop syncing closes profile settings instead of running a sync", async () 
   await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "sync_disable"));
 });
 
+test("Sync details show devices, conflicts and failed syncs", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Profile settings" }).click();
+  await page.getByRole("button", { name: "Details…" }).click();
+  const d = page.locator("dialog[open]").last();
+  await d.getByRole("heading", { name: "Sync details: Home" }).waitFor();
+  const text = await d.innerText();
+  for (const want of ["Windows Credential Manager", "Android phone", "Device bbbbbbbb", "older tend",
+    "Pay rent", "due date was changed on two devices", 'Kept "2026-12-31", replaced (empty)',
+    "2 changes from 2 other devices", "Failed: folder not found"]) {
+    assert(text.includes(want), `missing "${want}" in:\n${text}`);
+  }
+  await d.getByRole("button", { name: "Done" }).click();
+  // Back in profile settings, which stayed open underneath.
+  await page.getByRole("heading", { name: "Profile settings" }).waitFor();
+  assert(errors.length === 0, errors.join("\n"));
+});
+
 test("Deleting a profile asks first, then deletes", async () => {
   const { page } = await open();
   await page.getByRole("button", { name: "Profile settings" }).click();

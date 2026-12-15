@@ -38,6 +38,21 @@
     settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
     update_check: () => null,
     sync_now: () => [],
+    sync_info: () => ({
+      key_store: "Windows Credential Manager",
+      this_device: "DESKTOP-1",
+      devices: [
+        { id: "aaaaaaaa-1", name: "Android phone", written_at: "2026-12-15T10:00:00.000Z", merged_at: "2026-12-15T10:01:00.000Z", format: 2 },
+        { id: "bbbbbbbb-2", name: "", written_at: "2026-12-14T09:00:00.000Z", merged_at: "2026-12-15T10:01:00.000Z", format: 1 },
+      ],
+      conflicts: [
+        { at: "2026-12-15T10:01:00.000Z", kind: "task", item_id: "t1", title: "Pay rent", field: "due", kept: "2026-12-31", lost: "" },
+      ],
+      history: [
+        { at: "2026-12-15T10:01:00.000Z", pulled: 2, devices: 2, published: true, conflicts: 1, problems: [], error: null },
+        { at: "2026-12-15T09:00:00.000Z", pulled: 0, devices: 0, published: false, conflicts: 0, problems: [], error: "folder not found: C:/Drive/tend-home" },
+      ],
+    }),
     sync_disable: () => profile("p1", "Home", "local"),
     profile_delete: () => db.profiles,
     events_between: () => [],

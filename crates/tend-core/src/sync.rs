@@ -10,28 +10,40 @@
 //!
 //! Each device only ever writes its own file, so the sync tool never sees
 //! two devices editing the same file. To sync, a device merges every other
-//! device's snapshot into its database row by row (the newest edit of each
-//! list, task or event wins; deletions are edits too), then writes its own
-//! snapshot. Edits to different items on two offline devices both survive.
+//! device's snapshot into its database field by field (see `merge.rs`: the
+//! latest edit of each field wins, deletions are edits too, and conflicting
+//! edits are logged), then writes its own snapshot. Edits to different items,
+//! or to different fields of one item, on two offline devices all survive.
+//!
+//! Snapshot format 2 gives every field its own stamp. Format 1
+//! files from older versions are still read; older versions can't read
+//! format 2, and report such files as "made by a newer version of tend".
 //!
 //! Snapshots are encrypted with XChaCha20-Poly1305 using a key derived from
 //! the sync password with Argon2id. The folder never holds readable data.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use argon2::Argon2;
 use chacha20poly1305::aead::rand_core::RngCore;
 use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
+use crate::merge::{self, Field, Rows, Stamp};
 use crate::{Error, Result, Store};
 
 const MAGIC: &[u8] = b"TEND1";
 const CHECK: &[u8] = b"tend sync check";
+/// The sync folder's layout (`sync.json`, `devices/`).
 const FORMAT: u32 = 1;
+/// What's inside each device's file. 2: every field carries its own stamp.
+const SNAPSHOT_FORMAT: u32 = 2;
 
 // ---- keys and encryption ----
 
@@ -228,69 +240,160 @@ pub fn remove_device(folder: &Path, device_id: &str) -> Result<()> {
     Ok(())
 }
 
-// ---- snapshots and merging ----
+// ---- snapshots ----
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct ListRow {
-    id: String,
-    name: String,
-    color: Option<String>,
-    position: i64,
-    created_at: String,
-    updated_at: String,
-    deleted: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct TaskRow {
-    id: String,
-    list_id: Option<String>,
-    parent_id: Option<String>,
-    title: String,
-    notes: String,
-    due: Option<String>,
-    priority: i64,
-    rrule: Option<String>,
-    completed_at: Option<String>,
-    position: i64,
-    created_at: String,
-    updated_at: String,
-    deleted: bool,
-    tags: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct EventRow {
-    id: String,
-    title: String,
-    notes: String,
-    location: String,
-    start: String,
-    end: Option<String>,
-    all_day: bool,
-    rrule: Option<String>,
-    ics_uid: Option<String>,
-    created_at: String,
-    updated_at: String,
-    deleted: bool,
-}
-
-fn read_snapshot(path: &Path, key: &SyncKey) -> Result<Snapshot> {
-    let snap: Snapshot = serde_json::from_slice(&key.decrypt(&fs::read(path)?)?)?;
-    if snap.format > FORMAT {
-        return Err(Error::Invalid("made by a newer version of tend; update tend on this device".into()));
-    }
-    Ok(snap)
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Snapshot {
-    format: u32,
+/// Format 1 snapshots (tend 0.1) held whole rows with one
+/// `updated_at` each. They are still read, so a device that hasn't been
+/// updated yet keeps syncing: each of its fields counts as edited at the
+/// row's `updated_at`.
+#[derive(Deserialize)]
+struct SnapshotV1 {
     device_id: String,
     written_at: String,
-    lists: Vec<ListRow>,
-    tasks: Vec<TaskRow>,
-    events: Vec<EventRow>,
+    #[serde(default)]
+    lists: Vec<BTreeMap<String, Json>>,
+    #[serde(default)]
+    tasks: Vec<BTreeMap<String, Json>>,
+    #[serde(default)]
+    events: Vec<BTreeMap<String, Json>>,
+}
+
+impl SnapshotV1 {
+    fn rows(self) -> Rows {
+        let mut out = Rows::new();
+        for (tbl, rows) in [("lists", self.lists), ("tasks", self.tasks), ("events", self.events)] {
+            let table = out.entry(tbl.to_string()).or_default();
+            for mut row in rows {
+                let Some(Json::String(id)) = row.remove("id") else { continue };
+                let updated = row.remove("updated_at").and_then(|v| v.as_str().map(merge::ms_of)).unwrap_or(0);
+                let stamp = Stamp { ms: updated, n: 0, dev: self.device_id.clone() };
+                let fields = row
+                    .into_iter()
+                    .map(|(k, v)| (k, Field { value: merge::normalize(v), stamp: stamp.clone(), base: None }))
+                    .collect();
+                table.insert(id, fields);
+            }
+        }
+        out
+    }
+}
+
+/// Format 2: every field with its own stamp.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct SnapshotV2 {
+    format: u32,
+    /// The database schema of the device that wrote it.
+    schema: i64,
+    device_id: String,
+    #[serde(default)]
+    device_name: String,
+    written_at: String,
+    /// Devices named in stamps, which refer to them by position.
+    devices: Vec<String>,
+    /// table → id → field → `[value, stamp]` or `[value, stamp, base]`, with
+    /// stamps written `ms.counter.device-position`.
+    tables: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<Json>>>>,
+}
+
+impl SnapshotV2 {
+    fn new(device_id: &str, device_name: &str, rows: &Rows) -> Self {
+        let mut devices: Vec<String> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut enc = |s: &Stamp| {
+            let i = *index.entry(s.dev.clone()).or_insert_with(|| {
+                devices.push(s.dev.clone());
+                devices.len() - 1
+            });
+            Json::String(format!("{}.{}.{}", s.ms, s.n, i))
+        };
+        let mut tables = BTreeMap::new();
+        for (tbl, ids) in rows {
+            let t: &mut BTreeMap<_, _> = tables.entry(tbl.clone()).or_default();
+            for (id, fields) in ids {
+                let mut out = BTreeMap::new();
+                for (name, f) in fields {
+                    let mut v = vec![f.value.clone(), enc(&f.stamp)];
+                    if let Some(b) = &f.base {
+                        v.push(enc(b));
+                    }
+                    out.insert(name.clone(), v);
+                }
+                t.insert(id.clone(), out);
+            }
+        }
+        SnapshotV2 {
+            format: SNAPSHOT_FORMAT,
+            schema: Store::schema_version(),
+            device_id: device_id.to_string(),
+            device_name: device_name.to_string(),
+            written_at: crate::time::now_stamp(),
+            devices,
+            tables,
+        }
+    }
+
+    fn rows(self) -> Result<Rows> {
+        let devices = self.devices;
+        let dec = |v: &Json| -> Result<Stamp> {
+            let bad = || Error::Invalid("damaged snapshot (bad stamp)".into());
+            let s = v.as_str().ok_or_else(bad)?;
+            let mut p = s.splitn(3, '.');
+            let ms = p.next().and_then(|x| x.parse().ok()).ok_or_else(bad)?;
+            let n = p.next().and_then(|x| x.parse().ok()).ok_or_else(bad)?;
+            let i: usize = p.next().and_then(|x| x.parse().ok()).ok_or_else(bad)?;
+            Ok(Stamp { ms, n, dev: devices.get(i).ok_or_else(bad)?.clone() })
+        };
+        let mut out = Rows::new();
+        for (tbl, ids) in self.tables {
+            let t = out.entry(tbl).or_default();
+            for (id, fields) in ids {
+                let mut row = BTreeMap::new();
+                for (name, mut v) in fields {
+                    if v.len() < 2 {
+                        return Err(Error::Invalid("damaged snapshot (bad field)".into()));
+                    }
+                    let base = v.get(2).map(&dec).transpose()?;
+                    let stamp = dec(&v[1])?;
+                    row.insert(name, Field { value: merge::normalize(v.swap_remove(0)), stamp, base });
+                }
+                t.insert(id, row);
+            }
+        }
+        Ok(out)
+    }
+
+    fn same_data(&self, other: &SnapshotV2) -> bool {
+        self.device_name == other.device_name && self.devices == other.devices && self.tables == other.tables
+    }
+}
+
+/// Another device's snapshot, read and checked.
+struct Incoming {
+    format: u32,
+    device_id: String,
+    device_name: String,
+    written_at: String,
+    rows: Rows,
+}
+
+fn decrypt_json(path: &Path, key: &SyncKey) -> Result<Json> {
+    Ok(serde_json::from_slice(&key.decrypt(&fs::read(path)?)?)?)
+}
+
+fn read_snapshot(path: &Path, key: &SyncKey) -> Result<Incoming> {
+    let raw = decrypt_json(path, key)?;
+    let format = raw.get("format").and_then(Json::as_u64).unwrap_or(1) as u32;
+    if format > SNAPSHOT_FORMAT {
+        return Err(Error::Invalid("made by a newer version of tend; update tend on this device".into()));
+    }
+    if format < 2 {
+        let v1: SnapshotV1 = serde_json::from_value(raw)?;
+        let (device_id, written_at) = (v1.device_id.clone(), v1.written_at.clone());
+        return Ok(Incoming { format, device_id, device_name: String::new(), written_at, rows: v1.rows() });
+    }
+    let v2: SnapshotV2 = serde_json::from_value(raw)?;
+    let (device_id, device_name, written_at) = (v2.device_id.clone(), v2.device_name.clone(), v2.written_at.clone());
+    Ok(Incoming { format, device_id, device_name, written_at, rows: v2.rows()? })
 }
 
 #[derive(Debug, Default, Clone, Serialize, PartialEq)]
@@ -304,270 +407,313 @@ pub struct SyncReport {
     /// Whether this device's copy in the folder was rewritten (it isn't when
     /// nothing changed, so cloud folders don't upload the same data again).
     pub published: bool,
+    /// Fields that two devices changed without seeing each other's edit.
+    pub conflicts: usize,
 }
 
-impl Snapshot {
-    fn same_data(&self, other: &Snapshot) -> bool {
-        self.lists == other.lists && self.tasks == other.tasks && self.events == other.events
+/// One sync attempt, for the profile's sync history.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SyncRun {
+    pub at: String,
+    pub pulled: i64,
+    pub devices: i64,
+    pub published: bool,
+    pub conflicts: i64,
+    /// Other devices' copies that couldn't be used, with why.
+    pub problems: Vec<String>,
+    /// Why the whole sync failed, if it did.
+    pub error: Option<String>,
+}
+
+/// Another device seen in the sync folder.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SyncDevice {
+    pub id: String,
+    /// The name it gave itself; empty for older versions of tend.
+    pub name: String,
+    /// When it last wrote its copy.
+    pub written_at: String,
+    /// When this device last merged that copy.
+    pub merged_at: String,
+    /// Below 2: the device runs an older tend that merges whole items.
+    pub format: u32,
+}
+
+/// A field two devices changed without seeing each other's edit.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SyncConflict {
+    pub at: String,
+    /// "list", "task" or "event".
+    pub kind: String,
+    pub item_id: String,
+    /// The item's current title or name.
+    pub title: String,
+    pub field: String,
+    pub kept: String,
+    pub lost: String,
+}
+
+/// A stored value as a person would read it.
+fn display(text: &str) -> String {
+    match serde_json::from_str::<Json>(text) {
+        Ok(Json::Null) => String::new(),
+        Ok(Json::String(s)) => s,
+        Ok(Json::Array(a)) => {
+            a.iter().map(|v| v.as_str().map(str::to_string).unwrap_or(v.to_string())).collect::<Vec<_>>().join(", ")
+        }
+        Ok(v) => v.to_string(),
+        Err(_) => text.to_string(),
     }
 }
+
+/// Size and modification time of a file, or "" if it can't be read.
+fn fingerprint(path: &Path) -> String {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| {
+            let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(format!("{}:{}", m.len(), t.as_nanos()))
+        })
+        .unwrap_or_default()
+}
+
+/// What this device's copy looked like when it was last written or checked.
+fn publish_mark(own: &Path, device_name: &str) -> String {
+    format!("{}|{}|{}", own.display(), fingerprint(own), device_name)
+}
+
+const KEEP_RUNS: i64 = 100;
+const KEEP_CONFLICTS: i64 = 500;
 
 impl Store {
-    fn snapshot(&self, device_id: &str) -> Result<Snapshot> {
-        let lists = self
-            .conn
-            .prepare("SELECT id, name, color, position, created_at, updated_at, deleted FROM lists ORDER BY id")?
-            .query_map([], |r| {
-                Ok(ListRow {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    color: r.get(2)?,
-                    position: r.get(3)?,
-                    created_at: r.get(4)?,
-                    updated_at: r.get(5)?,
-                    deleted: r.get(6)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut tags_st = self.conn.prepare("SELECT tag FROM task_tags WHERE task_id = ?1 ORDER BY tag")?;
-        let mut tasks: Vec<TaskRow> = self
-            .conn
-            .prepare(
-                "SELECT id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, \
-                 position, created_at, updated_at, deleted FROM tasks ORDER BY id",
-            )?
-            .query_map([], |r| {
-                Ok(TaskRow {
-                    id: r.get(0)?,
-                    list_id: r.get(1)?,
-                    parent_id: r.get(2)?,
-                    title: r.get(3)?,
-                    notes: r.get(4)?,
-                    due: r.get(5)?,
-                    priority: r.get(6)?,
-                    rrule: r.get(7)?,
-                    completed_at: r.get(8)?,
-                    position: r.get(9)?,
-                    created_at: r.get(10)?,
-                    updated_at: r.get(11)?,
-                    deleted: r.get(12)?,
-                    tags: Vec::new(),
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        for t in &mut tasks {
-            t.tags = tags_st.query_map([&t.id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    /// Run `f` in a transaction that holds the write lock from the start, so
+    /// no other writer (the MCP server) slips in between reading and writing.
+    fn immediate<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let out = f().and_then(|v| {
+            self.conn.execute_batch("COMMIT")?;
+            Ok(v)
+        });
+        if out.is_err() {
+            let _ = self.conn.execute_batch("ROLLBACK");
         }
-        let events = self
-            .conn
-            .prepare(
-                "SELECT id, title, notes, location, start, end, all_day, rrule, ics_uid, \
-                 created_at, updated_at, deleted FROM events ORDER BY id",
-            )?
-            .query_map([], |r| {
-                Ok(EventRow {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    notes: r.get(2)?,
-                    location: r.get(3)?,
-                    start: r.get(4)?,
-                    end: r.get(5)?,
-                    all_day: r.get(6)?,
-                    rrule: r.get(7)?,
-                    ics_uid: r.get(8)?,
-                    created_at: r.get(9)?,
-                    updated_at: r.get(10)?,
-                    deleted: r.get(11)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(Snapshot {
-            format: FORMAT,
-            device_id: device_id.to_string(),
-            written_at: crate::time::now_stamp(),
-            lists,
-            tasks,
-            events,
-        })
+        out
     }
 
-    /// `Some(updated_at)` if the row exists here.
-    fn local_stamp(&self, table: &str, id: &str) -> Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        Ok(self
-            .conn
-            .query_row(&format!("SELECT updated_at FROM {table} WHERE id = ?1"), [id], |r| r.get(0))
-            .optional()?)
-    }
-
-    fn newer(&self, table: &str, id: &str, remote: &str) -> Result<bool> {
-        Ok(match self.local_stamp(table, id)? {
-            None => true,
-            Some(local) => remote > local.as_str(),
-        })
-    }
-
-    fn event_row(&self, id: &str) -> Result<EventRow> {
-        Ok(self.conn.query_row(
-            "SELECT id, title, notes, location, start, end, all_day, rrule, ics_uid, created_at, updated_at, deleted \
-             FROM events WHERE id = ?1",
-            [id],
-            |r| {
-                Ok(EventRow {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    notes: r.get(2)?,
-                    location: r.get(3)?,
-                    start: r.get(4)?,
-                    end: r.get(5)?,
-                    all_day: r.get(6)?,
-                    rrule: r.get(7)?,
-                    ics_uid: r.get(8)?,
-                    created_at: r.get(9)?,
-                    updated_at: r.get(10)?,
-                    deleted: r.get(11)?,
-                })
-            },
-        )?)
-    }
-
-    fn put_event(&self, e: &EventRow) -> Result<()> {
+    fn log_run(&self, report: Option<&SyncReport>, error: Option<&str>) -> Result<()> {
+        let r = report.cloned().unwrap_or_default();
         self.conn.execute(
-            "INSERT OR REPLACE INTO events (id, title, notes, location, start, end, all_day, rrule, \
-             ics_uid, created_at, updated_at, deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO sync_runs (at, pulled, devices, published, conflicts, problems, error) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                e.id,
-                e.title,
-                e.notes,
-                e.location,
-                e.start,
-                e.end,
-                e.all_day,
-                e.rrule,
-                e.ics_uid,
-                e.created_at,
-                e.updated_at,
-                e.deleted
+                crate::time::now_stamp(),
+                r.pulled as i64,
+                r.devices as i64,
+                r.published,
+                r.conflicts as i64,
+                serde_json::to_string(&r.skipped)?,
+                error
             ],
+        )?;
+        self.conn.execute(
+            "DELETE FROM sync_runs WHERE rowid NOT IN (SELECT rowid FROM sync_runs ORDER BY rowid DESC LIMIT ?1)",
+            [KEEP_RUNS],
         )?;
         Ok(())
     }
 
-    /// Merge another device's snapshot. Returns how many items changed.
-    fn merge(&self, snap: &Snapshot) -> Result<usize> {
-        let tx = self.conn.unchecked_transaction()?;
-        let mut changed = 0;
-        for l in &snap.lists {
-            if self.newer("lists", &l.id, &l.updated_at)? {
-                self.conn.execute(
-                    "INSERT OR REPLACE INTO lists (id, name, color, position, created_at, updated_at, deleted) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![l.id, l.name, l.color, l.position, l.created_at, l.updated_at, l.deleted],
-                )?;
-                changed += 1;
-            }
-        }
-        for t in &snap.tasks {
-            if self.newer("tasks", &t.id, &t.updated_at)? {
-                self.conn.execute(
-                    "INSERT OR REPLACE INTO tasks (id, list_id, parent_id, title, notes, due, priority, rrule, \
-                     completed_at, position, created_at, updated_at, deleted) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                    params![
-                        t.id,
-                        t.list_id,
-                        t.parent_id,
-                        t.title,
-                        t.notes,
-                        t.due,
-                        t.priority,
-                        t.rrule,
-                        t.completed_at,
-                        t.position,
-                        t.created_at,
-                        t.updated_at,
-                        t.deleted
-                    ],
-                )?;
-                self.conn.execute("DELETE FROM task_tags WHERE task_id = ?1", [&t.id])?;
-                for tag in &t.tags {
-                    self.conn.execute(
-                        "INSERT OR IGNORE INTO task_tags (task_id, tag) VALUES (?1, ?2)",
-                        params![t.id, tag],
-                    )?;
-                }
-                changed += 1;
-            }
-        }
-        for e in &snap.events {
-            if self.newer("events", &e.id, &e.updated_at)? {
-                // Two devices importing the same .ics make two rows with one
-                // calendar UID. Every device settles on the smaller id, keeping
-                // whichever copy was edited last.
-                if let Some(uid) = &e.ics_uid {
-                    if let Some(other) = self.event_id_by_uid(uid)? {
-                        if other != e.id {
-                            if e.id > other {
-                                continue; // ours wins; the other device adopts it
-                            }
-                            let mine = self.event_row(&other)?;
-                            self.conn.execute("DELETE FROM events WHERE id = ?1", [&other])?;
-                            let row = if mine.updated_at > e.updated_at {
-                                // Our edit is newer: keep it under the winning id,
-                                // stamped now so other devices take it.
-                                EventRow { id: e.id.clone(), updated_at: crate::time::now_stamp(), ..mine }
-                            } else {
-                                e.clone()
-                            };
-                            self.put_event(&row)?;
-                            changed += 1;
-                            continue;
-                        }
-                    }
-                }
-                self.put_event(e)?;
-                changed += 1;
-            }
-        }
-        tx.commit()?;
-        Ok(changed)
+    fn published_mark(&self) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT v FROM sync_meta WHERE k = 'published'", [], |r| r.get(0)).optional()?)
+    }
+
+    /// Recent sync attempts, newest first.
+    pub fn sync_history(&self, limit: usize) -> Result<Vec<SyncRun>> {
+        let mut st = self.conn.prepare(
+            "SELECT at, pulled, devices, published, conflicts, problems, error FROM sync_runs \
+             ORDER BY rowid DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            let problems: String = r.get(5)?;
+            Ok(SyncRun {
+                at: r.get(0)?,
+                pulled: r.get(1)?,
+                devices: r.get(2)?,
+                published: r.get(3)?,
+                conflicts: r.get(4)?,
+                problems: serde_json::from_str(&problems).unwrap_or_default(),
+                error: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Other devices that share this profile, most recently heard from first.
+    pub fn sync_devices(&self) -> Result<Vec<SyncDevice>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT device, name, written_at, merged_at, format FROM sync_devices ORDER BY written_at DESC")?;
+        let rows = st.query_map([], |r| {
+            Ok(SyncDevice {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                written_at: r.get(2)?,
+                merged_at: r.get(3)?,
+                format: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Forget a device (after its copy was removed from the folder).
+    pub fn forget_sync_device(&self, device: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM sync_devices WHERE device = ?1", [device])?;
+        Ok(())
+    }
+
+    /// Recent conflicts, newest first.
+    pub fn sync_conflicts(&self, limit: usize) -> Result<Vec<SyncConflict>> {
+        let mut st = self.conn.prepare(
+            "SELECT c.at, c.tbl, c.item, c.field, c.kept, c.lost, \
+                    COALESCE(t.title, e.title, l.name, '') \
+             FROM sync_conflicts c \
+             LEFT JOIN tasks t ON c.tbl = 'tasks' AND t.id = c.item \
+             LEFT JOIN events e ON c.tbl = 'events' AND e.id = c.item \
+             LEFT JOIN lists l ON c.tbl = 'lists' AND l.id = c.item \
+             ORDER BY c.rowid DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            let tbl: String = r.get(1)?;
+            Ok(SyncConflict {
+                at: r.get(0)?,
+                kind: tbl.trim_end_matches('s').to_string(),
+                item_id: r.get(2)?,
+                field: r.get(3)?,
+                kept: display(&r.get::<_, String>(4)?),
+                lost: display(&r.get::<_, String>(5)?),
+                title: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Pull every other device's changes from `folder`, then publish ours.
     pub fn sync_folder(&self, folder: &Path, key: &SyncKey, device_id: &str) -> Result<SyncReport> {
+        self.sync_folder_named(folder, key, device_id, "")
+    }
+
+    /// [`Store::sync_folder`], with a name other devices can show for this one.
+    /// Every attempt, failed or not, goes in the sync history.
+    pub fn sync_folder_named(
+        &self,
+        folder: &Path,
+        key: &SyncKey,
+        device_id: &str,
+        device_name: &str,
+    ) -> Result<SyncReport> {
+        let out = self.sync_inner(folder, key, device_id, device_name);
+        match &out {
+            Ok(r) => self.log_run(Some(r), None)?,
+            Err(e) => {
+                let _ = self.log_run(None, Some(&e.to_string()));
+            }
+        }
+        out
+    }
+
+    fn sync_inner(&self, folder: &Path, key: &SyncKey, device_id: &str, device_name: &str) -> Result<SyncReport> {
         folder_info(folder)?;
         let dir = folder.join("devices");
         fs::create_dir_all(&dir)?;
         let mut report = SyncReport::default();
-        for entry in fs::read_dir(&dir)? {
-            let path = entry?.path();
+        let mut incoming = Vec::new();
+        let mut names: Vec<PathBuf> = fs::read_dir(&dir)?.map(|e| e.map(|e| e.path())).collect::<io::Result<_>>()?;
+        names.sort();
+        for path in names {
             if path.extension().and_then(|e| e.to_str()) != Some("tend") {
                 continue;
             }
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if path.file_stem().and_then(|s| s.to_str()) == Some(device_id) {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+            if stem == device_id {
+                continue;
+            }
+            // Unchanged since it was last merged: nothing new in it.
+            let fp = fingerprint(&path);
+            let same: Option<i64> = self
+                .conn
+                .query_row("SELECT 1 FROM sync_devices WHERE device = ?1 AND file = ?2", params![stem, fp], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if same.is_some() && !fp.is_empty() {
+                report.devices += 1;
                 continue;
             }
             // A file can't be used if the sync tool is still writing it, it is
             // damaged, or it was made with another password or a newer tend.
             // It is retried next time and reported, never silently ignored.
             match read_snapshot(&path, key) {
-                Ok(snap) => {
-                    report.devices += 1;
-                    report.pulled += self.merge(&snap)?;
+                Ok(s) => incoming.push((s, fp)),
+                Err(e) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    report.skipped.push(format!("{name}: {e}"));
                 }
-                Err(e) => report.skipped.push(format!("{name}: {e}")),
             }
         }
-        let mine = self.snapshot(device_id)?;
         let own = device_file(folder, device_id);
-        let unchanged = read_snapshot(&own, key).is_ok_and(|old| old.same_data(&mine));
+        let conflicts_before: i64 = self.conn.query_row("SELECT COUNT(*) FROM sync_conflicts", [], |r| r.get(0))?;
+        let mine = self.immediate(|| {
+            let mut shadow = self.load_shadow()?;
+            self.refresh_shadow(&mut shadow, device_id)?;
+            let now = crate::time::now_stamp();
+            for (s, fp) in &incoming {
+                // Any copy can be merged, even a stale duplicate a cloud tool
+                // made ("A (1).tend"): older stamps simply lose.
+                report.devices += 1;
+                // A copy merged before and not rewritten since has nothing new.
+                let seen: Option<String> = self
+                    .conn
+                    .query_row("SELECT written_at FROM sync_devices WHERE device = ?1", [&s.device_id], |r| r.get(0))
+                    .optional()?;
+                if seen.as_deref() != Some(s.written_at.as_str()) {
+                    report.pulled += self.merge_rows(&mut shadow, &s.device_id, &s.rows)?;
+                }
+                self.conn.execute(
+                    "INSERT INTO sync_devices (device, name, written_at, merged_at, format, file) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (device) DO UPDATE SET name = excluded.name, \
+                     written_at = excluded.written_at, merged_at = excluded.merged_at, \
+                     format = excluded.format, file = excluded.file",
+                    params![s.device_id, s.device_name, s.written_at, now, s.format, fp],
+                )?;
+            }
+            if self.repair_subtasks()? > 0 {
+                self.refresh_shadow(&mut shadow, device_id)?;
+            }
+            self.conn.execute(
+                "DELETE FROM sync_conflicts WHERE rowid NOT IN \
+                 (SELECT rowid FROM sync_conflicts ORDER BY rowid DESC LIMIT ?1)",
+                [KEEP_CONFLICTS],
+            )?;
+            // Nothing changed and our copy is as we left it: skip rebuilding it.
+            if !shadow.changed && self.published_mark()? == Some(publish_mark(&own, device_name)) {
+                return Ok(None);
+            }
+            Ok(Some(SnapshotV2::new(device_id, device_name, &Store::shadow_rows(&shadow))))
+        })?;
+        let conflicts_after: i64 = self.conn.query_row("SELECT COUNT(*) FROM sync_conflicts", [], |r| r.get(0))?;
+        report.conflicts = (conflicts_after - conflicts_before).max(0) as usize;
+        let Some(mine) = mine else { return Ok(report) };
+        let unchanged = decrypt_json(&own, key)
+            .ok()
+            .and_then(|v| serde_json::from_value::<SnapshotV2>(v).ok())
+            .is_some_and(|old| old.same_data(&mine));
         if !unchanged {
-            let plain = serde_json::to_vec(&mine)?;
-            atomic_write(&own, &key.encrypt(&plain)?)?;
+            atomic_write(&own, &key.encrypt(&serde_json::to_vec(&mine)?)?)?;
             report.published = true;
         }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sync_meta (k, v) VALUES ('published', ?1)",
+            [publish_mark(&own, device_name)],
+        )?;
         Ok(report)
     }
 }
@@ -737,6 +883,192 @@ mod tests {
         fs::write(folder.join("devices/D.tend"), key.encrypt(newer.to_string().as_bytes()).unwrap()).unwrap();
         let r = s.sync_folder(&folder, &key, "A").unwrap();
         assert!(r.skipped.iter().any(|m| m.starts_with("D.tend") && m.contains("newer version")));
+    }
+
+    /// An edit as the app makes it: the value and `updated_at` now.
+    fn set(s: &Store, tbl: &str, id: &str, col: &str, value: &str) {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        s.conn
+            .execute(
+                &format!("UPDATE {tbl} SET {col} = ?2, updated_at = ?3 WHERE id = ?1"),
+                params![id, value, crate::time::now_stamp()],
+            )
+            .unwrap();
+    }
+
+    fn get(s: &Store, tbl: &str, id: &str, col: &str) -> Option<String> {
+        s.conn.query_row(&format!("SELECT {col} FROM {tbl} WHERE id = ?1"), [id], |r| r.get(0)).unwrap()
+    }
+
+    fn pair() -> (tempfile::TempDir, PathBuf, SyncKey, Store, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, _, key) = create_folder(dir.path(), "Home", "correct horse").unwrap();
+        (dir, folder, key, Store::open_in_memory().unwrap(), Store::open_in_memory().unwrap())
+    }
+
+    fn round(folder: &Path, key: &SyncKey, a: &Store, b: &Store) {
+        for _ in 0..2 {
+            a.sync_folder(folder, key, "A").unwrap();
+            b.sync_folder(folder, key, "B").unwrap();
+        }
+    }
+
+    #[test]
+    fn edits_to_different_fields_both_survive() {
+        let (_d, folder, key, a, b) = pair();
+        let id = task(&a, "Pay rent");
+        round(&folder, &key, &a, &b);
+        set(&a, "tasks", &id, "due", "2026-12-31");
+        set(&b, "tasks", &id, "title", "Pay rent and bills");
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            let t = s.task(&id).unwrap();
+            assert_eq!((t.title.as_str(), t.due.as_deref()), ("Pay rent and bills", Some("2026-12-31")));
+        }
+        assert!(a.sync_conflicts(10).unwrap().is_empty());
+        assert_eq!(a.sync_folder(&folder, &key, "A").unwrap().pulled, 0);
+    }
+
+    #[test]
+    fn same_field_conflicts_are_logged_and_later_edits_are_not_conflicts() {
+        let (_d, folder, key, a, b) = pair();
+        let id = task(&a, "Plan trip");
+        round(&folder, &key, &a, &b);
+        // One after the other, each seeing the last: no conflict.
+        set(&a, "tasks", &id, "title", "Plan trip to Lima");
+        round(&folder, &key, &a, &b);
+        set(&b, "tasks", &id, "title", "Plan trip to Cusco");
+        round(&folder, &key, &a, &b);
+        assert_eq!(a.task(&id).unwrap().title, "Plan trip to Cusco");
+        assert!(a.sync_conflicts(10).unwrap().is_empty() && b.sync_conflicts(10).unwrap().is_empty());
+        // Both offline, both change the title: the later one wins, and both
+        // devices keep a note of the one that lost.
+        set(&a, "tasks", &id, "title", "From A");
+        set(&b, "tasks", &id, "title", "From B");
+        let r = a.sync_folder(&folder, &key, "A").unwrap();
+        assert_eq!(r.conflicts, 0);
+        let r = b.sync_folder(&folder, &key, "B").unwrap();
+        assert_eq!(r.conflicts, 1);
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            assert_eq!(s.task(&id).unwrap().title, "From B");
+            let c = s.sync_conflicts(10).unwrap();
+            assert_eq!(c.len(), 1, "{c:?}");
+            assert_eq!((c[0].kind.as_str(), c[0].field.as_str()), ("task", "title"));
+            assert_eq!((c[0].kept.as_str(), c[0].lost.as_str(), c[0].title.as_str()), ("From B", "From A", "From B"));
+        }
+    }
+
+    #[test]
+    fn an_edit_made_after_seeing_a_value_wins_even_with_a_slow_clock() {
+        let (_d, folder, key, a, b) = pair();
+        let id = task(&a, "Call mum");
+        round(&folder, &key, &a, &b);
+        set(&a, "tasks", &id, "notes", "after 6pm");
+        round(&folder, &key, &a, &b);
+        // B's clock is a day behind when it edits the notes it just received.
+        b.conn
+            .execute(
+                "UPDATE tasks SET notes = 'after 7pm', updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1",
+                [&id],
+            )
+            .unwrap();
+        round(&folder, &key, &a, &b);
+        assert_eq!(get(&a, "tasks", &id, "notes").as_deref(), Some("after 7pm"));
+        assert!(a.sync_conflicts(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_device_on_the_old_format_still_syncs() {
+        let (_d, folder, key, a, _) = pair();
+        let id = task(&a, "Old title");
+        a.sync_folder(&folder, &key, "A").unwrap();
+        // tend 0.1 on device O: whole rows, one updated_at each, booleans.
+        let later = "2030-01-01T00:00:00.000Z";
+        let v1 = serde_json::json!({
+            "format": 1, "device_id": "O", "written_at": later,
+            "lists": [],
+            "tasks": [{"id": id, "list_id": null, "parent_id": null, "title": "Title from O", "notes": "",
+                       "due": null, "priority": 2, "rrule": null, "completed_at": null, "position": 0,
+                       "created_at": later, "updated_at": later, "deleted": false, "tags": ["old"]}],
+            "events": [{"id": "ev-o", "title": "Dinner", "notes": "", "location": "", "start": "2030-01-02T19:00",
+                        "end": null, "all_day": false, "rrule": null, "ics_uid": null,
+                        "created_at": later, "updated_at": later, "deleted": false}],
+        });
+        fs::write(folder.join("devices/O.tend"), key.encrypt(v1.to_string().as_bytes()).unwrap()).unwrap();
+        let r = a.sync_folder(&folder, &key, "A").unwrap();
+        assert_eq!((r.pulled, r.skipped.len()), (2, 0), "{r:?}");
+        let t = a.task(&id).unwrap();
+        assert_eq!((t.title.as_str(), t.priority, t.tags.clone()), ("Title from O", 2, vec!["old".to_string()]));
+        assert_eq!(a.events_between("2030-01-02", "2030-01-03").unwrap().len(), 1);
+        // Merging it again changes nothing; booleans and integers compare equal.
+        assert_eq!(a.sync_folder(&folder, &key, "A").unwrap().pulled, 0);
+        let devices = a.sync_devices().unwrap();
+        assert_eq!((devices[0].id.as_str(), devices[0].format), ("O", 1));
+    }
+
+    #[test]
+    fn fields_and_tables_from_a_newer_tend_are_passed_on() {
+        let (_d, folder, key, a, b) = pair();
+        let id = task(&a, "Stretch");
+        a.sync_folder(&folder, &key, "A").unwrap();
+        let newer = serde_json::json!({
+            "format": 2, "schema": 99, "device_id": "N", "device_name": "Tablet", "written_at": "w",
+            "devices": ["N"],
+            "tables": {
+                "tasks": {id.clone(): {"energy": ["high", "4102444800000.0.0"]}},
+                "habits": {"h1": {"name": ["Walk", "4102444800000.0.0"]}}
+            }
+        });
+        fs::write(folder.join("devices/N.tend"), key.encrypt(newer.to_string().as_bytes()).unwrap()).unwrap();
+        a.sync_folder(&folder, &key, "A").unwrap();
+        assert_eq!(a.task(&id).unwrap().title, "Stretch");
+        // A passes them on in its own copy, so B gets them even without N.
+        fs::remove_file(folder.join("devices/N.tend")).unwrap();
+        b.sync_folder(&folder, &key, "B").unwrap();
+        let mine: SnapshotV2 =
+            serde_json::from_value(decrypt_json(&folder.join("devices/B.tend"), &key).unwrap()).unwrap();
+        assert_eq!(mine.tables["habits"]["h1"]["name"][0], "Walk");
+        assert_eq!(mine.tables["tasks"][&id]["energy"][0], "high");
+        assert_eq!(a.sync_devices().unwrap()[0].name, "Tablet");
+    }
+
+    #[test]
+    fn crossed_subtask_edits_are_untangled_the_same_way_everywhere() {
+        let (_d, folder, key, a, b) = pair();
+        let x = task(&a, "X");
+        let y = task(&a, "Y");
+        round(&folder, &key, &a, &b);
+        set(&a, "tasks", &x, "parent_id", &y);
+        set(&b, "tasks", &y, "parent_id", &x);
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            let nested: i64 = s
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM tasks t JOIN tasks p ON t.parent_id = p.id WHERE p.parent_id IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(nested, 0);
+        }
+        assert_eq!(get(&a, "tasks", &x, "parent_id"), get(&b, "tasks", &x, "parent_id"));
+        assert_eq!(get(&a, "tasks", &y, "parent_id"), get(&b, "tasks", &y, "parent_id"));
+    }
+
+    #[test]
+    fn every_sync_is_kept_in_the_history() {
+        let (dir, folder, key, a, b) = pair();
+        task(&a, "One");
+        round(&folder, &key, &a, &b);
+        assert!(b.sync_folder(dir.path(), &key, "B").is_err());
+        let h = b.sync_history(10).unwrap();
+        assert_eq!(h.len(), 3);
+        assert!(h[0].error.as_deref().unwrap().contains("sync.json"));
+        assert!(h[1].error.is_none() && h[2].pulled == 1);
+        let d = b.sync_devices().unwrap();
+        assert_eq!(d.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["A"]);
     }
 
     #[test]

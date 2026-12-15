@@ -92,21 +92,45 @@ devices (Google Drive, OneDrive, Syncthing...). See `crates/tend-core/src/sync.r
 - `<folder>/devices/<device-id>.tend` is one encrypted snapshot per device
   (XChaCha20-Poly1305, key from the sync password via Argon2id). A device
   only writes its own file, so the sync tool never sees conflicting edits.
-- Syncing merges every other device's snapshot row by row: the newest edit
-  of each list, task or event wins, and deletions count as edits. Edits to
-  different items on two offline devices both survive. (Edits to different
-  fields of the same item do not yet; sync format v2 will merge per field.)
+- Syncing merges every other device's snapshot field by field (snapshot
+  format 2, `crates/tend-core/src/merge.rs`). Each field carries a stamp:
+  time, a counter, and the device. For each field the later stamp wins on
+  every device, and deletions count as edits. Edits to different items, or
+  to different fields of one item, on two offline devices all survive.
+- Edits are found by comparing rows with `sync_fields`, a copy of what was
+  last synced, so any writer (app, MCP, addons) is covered. A changed field
+  is stamped with the row's `updated_at`, but never below the stamp it
+  replaced: an edit made after seeing another device's value wins even if
+  this device's clock is behind.
+- Each stamp also records the stamp it replaced. When two devices changed a
+  field without seeing each other's edit, the later one is kept and both
+  devices log the other in `sync_conflicts` (shown in profile settings →
+  Sync → Details).
+- Fields and tables from a newer tend are kept and passed on. Format 1 files
+  (whole rows, tend 0.1) are still read, each field stamped with the row's
+  `updated_at`; tend 0.1 can't read format 2, so update every device.
+- Subtasks that end up under another subtask, or under each other, after a
+  merge are moved to the top level, the same way on every device.
 - The same .ics imported on two devices converges on one row per calendar
-  UID (the smaller id, with the latest edit).
+  UID (the smaller id, keeping the latest edit of each field).
 - Copies that can't be read (damaged, other password, newer tend) are
-  reported as a sync problem and retried next time. This device's copy is
-  only rewritten when its data changed.
+  reported as a sync problem and retried next time. Unchanged copies aren't
+  decrypted again, and this device's copy is only rewritten when its data
+  changed. Every attempt goes in `sync_runs`; other devices in
+  `sync_devices`. Profile settings → Sync → Details shows both.
 - The Argon2id settings (19 MiB, 2 passes, 1 lane) are recorded in
   `sync.json`; folders without that record use the same values.
 - The app syncs on start, a few seconds after a local change, and every
   minute, and refreshes the window when another device's edits arrive.
-- The derived key is kept in the app's data folder (`keys/<profile>.key`) so
-  sync runs without asking. Moving it to the system keychain is a later step.
+- The derived key is kept so sync runs without asking: in Windows Credential
+  Manager on Windows, and on Android in app storage encrypted by a key in the
+  Android Keystore (`src-tauri/src/keys.rs`). Key files from older versions
+  (`keys/<profile>.key`) are moved there on start and deleted once the key
+  reads back the same. If the store can't be used, the file stays and keeps
+  working; if a key can't be read, sync asks for the password again. Linux
+  and macOS development builds keep key files.
+- Performance: with 5,000 tasks, a sync where nothing changed takes about
+  0.1 s, and a full first merge about 0.6 s (release build).
 
 ## Claude (MCP)
 

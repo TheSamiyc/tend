@@ -8,6 +8,7 @@ pub mod addons;
 pub mod error;
 pub mod events;
 pub mod ics;
+mod merge;
 pub mod profiles;
 pub mod recurrence;
 pub mod reminders;
@@ -24,8 +25,8 @@ pub fn time_parse(s: &str) -> Result<chrono::NaiveDateTime> {
 pub use error::{Error, Result};
 pub use events::{Event, EventInput, Occurrence};
 pub use ics::ImportSummary;
-pub use profiles::{Profile, ProfileManager, SyncJob, SyncMode};
+pub use profiles::{KeyStore, Profile, ProfileManager, SyncJob, SyncMode};
 pub use reminders::{split_gap, Reminder, ReminderSettings};
 pub use store::Store;
-pub use sync::SyncReport;
+pub use sync::{SyncConflict, SyncDevice, SyncReport, SyncRun};
 pub use tasks::{List, Task, TaskInput};

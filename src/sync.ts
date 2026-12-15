@@ -1,7 +1,7 @@
 // Sync screens: turn sync on or off for a profile, and join a profile that
 // another device already syncs.
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, Profile } from "./api";
+import { api, Profile, SyncInfo } from "./api";
 import { attempt, dialog, field, h, toast } from "./dom";
 
 async function pickFolder(title: string): Promise<string | null> {
@@ -84,4 +84,51 @@ export function lastSynced(p: Profile): string {
   if (!p.last_synced) return "Not synced yet";
   const d = new Date(p.last_synced);
   return `Last synced ${d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+}
+
+const FIELD_NAMES: Record<string, string> = {
+  title: "title", name: "name", notes: "notes", due: "due date", priority: "priority", rrule: "repeat",
+  completed_at: "completion", list_id: "list", parent_id: "parent task", tags: "tags", deleted: "deleted",
+  start: "start", end: "end", all_day: "all day", location: "location", color: "color", position: "order",
+};
+
+const when = (s: string) => new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function shown(v: string): string {
+  return v === "" ? "(empty)" : `"${v.length > 60 ? v.slice(0, 57) + "…" : v}"`;
+}
+
+/** Where keys are kept, other devices, conflicts and recent syncs. */
+export async function syncDetails(p: Profile): Promise<void> {
+  const info: SyncInfo | undefined = await attempt(() => api.syncInfo(p.id));
+  if (!info) return;
+  const devices = info.devices.length
+    ? h("ul", { class: "plain sync-devices" }, ...info.devices.map((d) =>
+        h("li", {},
+          h("strong", {}, d.name || `Device ${d.id.slice(0, 8)}`),
+          ` · last changed ${when(d.written_at)}`,
+          d.format < 2 ? h("span", { class: "hint" }, " · runs an older tend: update it so edits merge field by field") : null)))
+    : h("p", { class: "hint" }, "No other device has synced this profile yet.");
+  const conflicts = info.conflicts.length
+    ? h("ul", { class: "plain sync-conflicts" }, ...info.conflicts.map((c) =>
+        h("li", {},
+          `${c.kind[0].toUpperCase()}${c.kind.slice(1)} `, h("strong", {}, c.title || "(untitled)"),
+          `: ${FIELD_NAMES[c.field] ?? c.field} was changed on two devices. Kept ${shown(c.kept)}, replaced ${shown(c.lost)}.`,
+          h("span", { class: "hint" }, ` ${when(c.at)}`))))
+    : h("p", { class: "hint" }, "None. When two devices change the same thing before syncing, the later change is kept and the other is listed here.");
+  const history = info.history.length
+    ? h("ul", { class: "plain sync-history" }, ...info.history.map((r) =>
+        h("li", {}, h("span", { class: "hint" }, when(r.at)), " · ",
+          r.error
+            ? h("span", { class: "danger-text" }, `Failed: ${r.error}`)
+            : `${r.pulled ? `${r.pulled} change${r.pulled === 1 ? "" : "s"} from` : "Nothing new from"} ${r.devices} other device${r.devices === 1 ? "" : "s"}` +
+              (r.published ? ", this device's changes shared" : "") +
+              (r.problems.length ? `. Couldn't read: ${r.problems.join("; ")}` : ""))))
+    : h("p", { class: "hint" }, "Not synced yet.");
+  await dialog(`Sync details: ${p.name}`, [
+    h("p", { class: "hint" }, `This device${info.this_device ? ` (${info.this_device})` : ""} keeps the sync key in ${info.key_store}.`),
+    h("h3", {}, "Other devices"), devices,
+    h("h3", {}, "Conflicts"), conflicts,
+    h("h3", {}, "Recent syncs"), history,
+  ], "Done");
 }
