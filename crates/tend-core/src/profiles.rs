@@ -373,11 +373,20 @@ impl ProfileManager {
         let trash = self.root.join("deleted").join(format!("{id}-{stamp}"));
         fs::create_dir_all(&trash)?;
         fs::write(trash.join("profile.json"), serde_json::to_string_pretty(&p)?)?;
+        let mut moved = Vec::new();
         for suffix in ["", "-wal", "-shm"] {
             let name = format!("{id}.sqlite{suffix}");
             let f = self.root.join("profiles").join(&name);
             if f.exists() {
-                fs::rename(f, trash.join(&name))?;
+                if let Err(e) = fs::rename(&f, trash.join(&name)) {
+                    // Put back what was moved, so the profile stays whole.
+                    for (from, to) in moved {
+                        let _ = fs::rename(to, from);
+                    }
+                    let _ = fs::remove_dir_all(&trash);
+                    return Err(Error::Invalid(format!("could not delete the profile (is it in use?): {e}")));
+                }
+                moved.push((f, trash.join(&name)));
             }
         }
         self.registry.profiles.retain(|p| p.id != id);

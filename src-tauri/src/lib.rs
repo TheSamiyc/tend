@@ -87,6 +87,8 @@ fn profile_switch(state: State<AppState>, id: String) -> Res<ProfilesView> {
 
 #[tauri::command]
 fn profile_delete(state: State<AppState>, id: String) -> Res<ProfilesView> {
+    // Not while a sync has the profile's database open.
+    let _no_sync = sync::RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let mut mgr = state.profiles.lock().unwrap();
     let was_active = mgr.active()?.id == id;
     if was_active {
@@ -160,6 +162,21 @@ fn task_complete(state: State<AppState>, id: String) -> Res<Task> {
 #[tauri::command]
 fn task_reopen(state: State<AppState>, id: String) -> Res<Task> {
     write(&state, |s| s.reopen_task(&id))
+}
+
+#[tauri::command]
+fn task_restore(state: State<AppState>, id: String) -> Res<Task> {
+    write(&state, |s| s.restore_task(&id))
+}
+
+#[tauri::command]
+fn list_restore(state: State<AppState>, id: String) -> Res<List> {
+    write(&state, |s| s.restore_list(&id))
+}
+
+#[tauri::command]
+fn event_restore(state: State<AppState>, id: String) -> Res<Event> {
+    write(&state, |s| s.restore_event(&id))
 }
 
 #[tauri::command]
@@ -429,6 +446,9 @@ pub fn run() {
             task_complete,
             task_reopen,
             task_delete,
+            task_restore,
+            list_restore,
+            event_restore,
             events_between,
             event_create,
             event_update,

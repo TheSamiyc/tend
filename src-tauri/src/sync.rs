@@ -3,6 +3,7 @@
 //! for the open profile, the window is told to refresh.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -20,21 +21,53 @@ pub struct SyncError {
     pub message: String,
 }
 
-/// Sync every synced profile now. Returns problems, one per profile.
+/// Only one sync at a time (background and "Sync now" could overlap and
+/// both write this device's file).
+pub(crate) static RUNNING: Mutex<()> = Mutex::new(());
+
+/// Sync every synced profile now. Returns problems, one or more per profile.
+///
+/// The profile registry is locked only to collect what to do and to record
+/// the result, not while reading and writing the (possibly slow, cloud)
+/// sync folders, so the app stays responsive during a sync.
 pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
+    let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let state = app.state::<AppState>();
     let mut errors = Vec::new();
-    let mut active_changed = false;
-    {
-        let mut mgr = state.profiles.lock().unwrap();
+    let (active, jobs) = {
+        let mgr = state.profiles.lock().unwrap();
         let active = mgr.active().map(|p| p.id.clone()).unwrap_or_default();
-        let ids: Vec<(String, String)> = mgr.list().iter().map(|p| (p.id.clone(), p.name.clone())).collect();
-        for (id, name) in ids {
-            match mgr.sync_profile(&id) {
-                Ok(Some(r)) if r.pulled > 0 && id == active => active_changed = true,
-                Ok(_) => {}
-                Err(e) => errors.push(SyncError { profile: name, message: e.to_string() }),
+        let mut jobs = Vec::new();
+        for p in mgr.list() {
+            match mgr.sync_job(&p.id) {
+                Ok(Some(job)) => jobs.push((p.name.clone(), job)),
+                Ok(None) => {}
+                Err(e) => errors.push(SyncError { profile: p.name.clone(), message: e.to_string() }),
             }
+        }
+        (active, jobs)
+    };
+    let mut active_changed = false;
+    for (name, job) in jobs {
+        match job.run() {
+            Ok(report) => {
+                if report.pulled > 0 && job.profile_id == active {
+                    active_changed = true;
+                }
+                if !report.skipped.is_empty() {
+                    errors.push(SyncError {
+                        profile: name.clone(),
+                        message: format!(
+                            "another device's copy couldn't be read, so its changes are missing here: {}",
+                            report.skipped.join("; ")
+                        ),
+                    });
+                }
+                if let Err(e) = state.profiles.lock().unwrap().mark_synced(&job.profile_id) {
+                    errors.push(SyncError { profile: name, message: e.to_string() });
+                }
+            }
+            Err(e) => errors.push(SyncError { profile: name, message: e.to_string() }),
         }
     }
     if active_changed {

@@ -25,7 +25,7 @@ pub use error::{Error, Result};
 pub use events::{Event, EventInput, Occurrence};
 pub use ics::ImportSummary;
 pub use profiles::{Profile, ProfileManager, SyncJob, SyncMode};
-pub use reminders::{Reminder, ReminderSettings};
+pub use reminders::{split_gap, Reminder, ReminderSettings};
 pub use store::Store;
 pub use sync::SyncReport;
 pub use tasks::{List, Task, TaskInput};

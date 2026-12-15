@@ -33,6 +33,23 @@ impl ReminderSettings {
     }
 }
 
+/// Split the time since the last reminder check. If more than `max` has
+/// passed (the computer slept), returns the older part, whose reminders
+/// should be summed up in one notice rather than replayed one by one, and
+/// the start of the part to check normally.
+pub fn split_gap(
+    since: NaiveDateTime,
+    now: NaiveDateTime,
+    max: Duration,
+) -> (Option<(NaiveDateTime, NaiveDateTime)>, NaiveDateTime) {
+    if now - since > max {
+        let cut = now - max;
+        (Some((since, cut)), cut)
+    } else {
+        (None, since)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Reminder {
     /// Unique per item and date, so a repeating item reminds again next time.
@@ -132,6 +149,16 @@ mod tests {
 
     fn t(s: &str) -> NaiveDateTime {
         parse(s).unwrap()
+    }
+
+    #[test]
+    fn long_gaps_are_split() {
+        let max = Duration::minutes(10);
+        assert_eq!(split_gap(t("2026-12-14T09:00"), t("2026-12-14T09:01"), max), (None, t("2026-12-14T09:00")));
+        assert_eq!(
+            split_gap(t("2026-12-14T01:00"), t("2026-12-14T09:00"), max),
+            (Some((t("2026-12-14T01:00"), t("2026-12-14T08:50"))), t("2026-12-14T08:50"))
+        );
     }
 
     #[test]
