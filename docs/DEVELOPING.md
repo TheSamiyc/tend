@@ -4,7 +4,7 @@
 
 | Path | What it is |
 | --- | --- |
-| `crates/tend-core` | All data logic: profiles, tasks, events, repeat rules, `.ics` import. Plain Rust with tests, no UI. The MCP server reuses it. |
+| `crates/tend-core` | All data logic: profiles, tasks, events, repeat rules, `.ics` import and export. Plain Rust with tests, no UI. The MCP server reuses it. |
 | `src-tauri` | The app shell. Each command just forwards to `tend-core`. |
 | `src` | The interface: TypeScript, no framework. `api.ts` lists every command. Styles follow [DESIGN.md](DESIGN.md). |
 | `crates/tend-mcp` | The MCP server for Claude, run as `tend --mcp`. |
@@ -33,6 +33,40 @@ saved whole or not at all. Deletes only mark rows deleted; `restore_task`,
 
 Dates are local wall-clock strings: `2026-12-14` or `2026-12-14T09:00`.
 Repeats use iCalendar RRULEs (`FREQ=WEEKLY;BYDAY=MO`).
+
+A task has a planned `due` date and may also have a `start` (it shows in
+Today from then), a hard `deadline` and an estimate in minutes. Today lists
+open tasks that are due, started or at their deadline by the end of today.
+When a repeating task moves on, its start and deadline move with its due date.
+
+An event may name a time zone (`tz`, e.g. `America/New_York`). Its times are
+then wall-clock in that zone: a series repeats there, so it keeps its local
+time across that zone's daylight-saving changes, and `events_between`
+returns each occurrence in the device's own time. Without `tz`, times are
+the device's own, wherever it is.
+
+One occurrence of a repeating event can be changed or cancelled on its own
+(`edit_occurrence`, `cancel_occurrence`). It becomes a row of its own with
+`series_id`, `recurrence_id` (its original start, in the series' terms;
+`Occurrence.recurrence_id` gives it) and `cancelled`, and its id is
+`<series id>:<recurrence_id>`, so two devices changing the same occurrence
+change the same row when they sync. `.ics` import uses the same rows for
+EXDATE and RECURRENCE-ID, and export writes them back out.
+
+Saved filters ("smart lists") are rows in `filters`: a name and `spec`, a
+JSON `TaskFilter` (lists, tags, minimum priority, due window, words,
+completed or not, sort). They sync like lists; `spec` merges as one field.
+The sort chosen for a list, a tag or All tasks is kept on the device only.
+Task templates are rows in `templates` (a name and a JSON `TemplateSpec`:
+the task, its subtask titles, and a due date as days after the day it is
+used); they sync the same way.
+
+`.ics` export names a zoned time by its IANA zone (`TZID=Asia/Tokyo`) without
+VTIMEZONE rules, which Google, Apple and Outlook calendars accept. A repeat
+rule's `UNTIL` is kept on the event's own wall clock inside tend, and written
+as UTC in a file when the event has a zone (import converts it back). Events
+tend made itself get the UID `<id>@tend`, so importing an export into the same
+profile updates them instead of duplicating them.
 
 ## Run it
 
@@ -159,9 +193,9 @@ the app shows the exact snippet for Claude Desktop's config. For Claude Code:
 claude mcp add tend -- "C:\Program Files\tend\tend.exe" --mcp
 ```
 
-Tools: `list_profiles`, `agenda`, `list_tasks`, `list_lists`, `create_list`,
+Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filter`, with a `sort`), `list_filters`, `list_templates`, `use_template`, `list_lists`, `create_list`,
 `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
-`create_event`, `update_event`, `delete_event`. Every tool takes an optional
+`create_event`, `update_event`, `delete_event`, `search`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.
 
 Only profiles with "Let Claude see this profile" are visible; others act as

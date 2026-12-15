@@ -22,7 +22,8 @@ use std::path::Path;
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tend_core::{
-    Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager, Store, SyncMode, Task, TaskInput,
+    BulkTaskChange, CancelledOccurrence, Event, EventInput, ImportSummary, List, Occurrence, Profile, ProfileManager,
+    SavedFilter, Store, SyncMode, Task, TaskFilter, TaskInput, Template,
 };
 
 type Res<T> = Result<T, tend_core::Error>;
@@ -140,6 +141,96 @@ fn tasks_with_tag(state: State<AppState>, tag: String) -> Res<Vec<Task>> {
 }
 
 #[tauri::command]
+fn search(state: State<AppState>, query: String) -> Res<tend_core::SearchResults> {
+    state.store.lock().unwrap().search(&query, 100)
+}
+
+#[tauri::command]
+fn tasks_today(state: State<AppState>, until: String) -> Res<Vec<Task>> {
+    state.store.lock().unwrap().tasks_today(&until)
+}
+
+#[tauri::command]
+fn tasks_bulk_update(state: State<AppState>, ids: Vec<String>, change: BulkTaskChange) -> Res<Vec<Task>> {
+    write(&state, |s| s.bulk_update_tasks(&ids, &change))
+}
+
+#[tauri::command]
+fn tasks_bulk_complete(state: State<AppState>, ids: Vec<String>) -> Res<Vec<Task>> {
+    write(&state, |s| s.bulk_complete_tasks(&ids))
+}
+
+#[tauri::command]
+fn tasks_bulk_delete(state: State<AppState>, ids: Vec<String>) -> Res<()> {
+    write(&state, |s| s.bulk_delete_tasks(&ids))
+}
+
+#[tauri::command]
+fn tasks_bulk_restore(state: State<AppState>, ids: Vec<String>) -> Res<Vec<Task>> {
+    write(&state, |s| s.bulk_restore_tasks(&ids))
+}
+
+#[tauri::command]
+fn templates(state: State<AppState>) -> Res<Vec<Template>> {
+    state.store.lock().unwrap().templates()
+}
+
+#[tauri::command]
+fn template_from_task(state: State<AppState>, task_id: String, name: String) -> Res<Template> {
+    write(&state, |s| s.template_from_task(&task_id, &name))
+}
+
+#[tauri::command]
+fn template_use(state: State<AppState>, id: String, list_id: Option<String>) -> Res<Task> {
+    write(&state, |s| s.use_template(&id, list_id))
+}
+
+#[tauri::command]
+fn template_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_template(&id))
+}
+
+#[tauri::command]
+fn template_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_template(&id))
+}
+
+#[tauri::command]
+fn filter_tasks(state: State<AppState>, filter: TaskFilter) -> Res<Vec<Task>> {
+    state.store.lock().unwrap().filter_tasks(&filter)
+}
+
+#[tauri::command]
+fn filters(state: State<AppState>) -> Res<Vec<SavedFilter>> {
+    state.store.lock().unwrap().saved_filters()
+}
+
+#[tauri::command]
+fn filter_create(state: State<AppState>, name: String, filter: TaskFilter) -> Res<SavedFilter> {
+    write(&state, |s| s.create_filter(&name, filter))
+}
+
+#[tauri::command]
+fn filter_update(state: State<AppState>, id: String, name: String, filter: TaskFilter) -> Res<SavedFilter> {
+    write(&state, |s| s.update_filter(&id, &name, filter))
+}
+
+#[tauri::command]
+fn filter_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_filter(&id))
+}
+
+#[tauri::command]
+fn filter_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_filter(&id))
+}
+
+#[tauri::command]
+fn tasks_on_calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<Task>> {
+    state.store.lock().unwrap().tasks_on_calendar(&from, &to)
+}
+
+#[tauri::command]
 fn tasks_due_between(state: State<AppState>, from: String, to: String) -> Res<Vec<Task>> {
     state.store.lock().unwrap().tasks_due_between(&from, &to)
 }
@@ -211,9 +302,52 @@ fn event_delete(state: State<AppState>, id: String) -> Res<()> {
     write(&state, |s| s.delete_event(&id))
 }
 
+/// Change one occurrence of a repeating event (`start` is its `recurrence_id`).
+#[tauri::command]
+fn event_edit_occurrence(state: State<AppState>, series_id: String, start: String, input: EventInput) -> Res<Event> {
+    write(&state, |s| s.edit_occurrence(&series_id, &start, input))
+}
+
+#[tauri::command]
+fn event_cancel_occurrence(state: State<AppState>, series_id: String, start: String) -> Res<CancelledOccurrence> {
+    write(&state, |s| s.cancel_occurrence(&series_id, &start))
+}
+
+#[tauri::command]
+fn event_undo_cancel_occurrence(state: State<AppState>, cancelled: CancelledOccurrence) -> Res<()> {
+    write(&state, |s| s.undo_cancel_occurrence(&cancelled))
+}
+
 #[tauri::command]
 fn import_ics(state: State<AppState>, text: String) -> Res<ImportSummary> {
     write(&state, |s| s.import_ics(&text))
+}
+
+/// Save every event as an .ics file. On the desktop it goes to `path`, which
+/// the person chose in the save dialog; on Android the system's save screen
+/// opens, suggesting `name`. False when the person cancelled.
+#[tauri::command]
+async fn export_ics(app: tauri::AppHandle, path: Option<String>, name: String) -> Res<bool> {
+    let text = app.state::<AppState>().store.lock().unwrap().export_ics()?;
+    blocking(move || {
+        #[cfg(target_os = "android")]
+        {
+            let _ = path;
+            android_sync::save_file(&app, &name, "text/calendar", &text).map_err(tend_core::Error::Invalid)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (app, name);
+            let Some(path) = path else { return Ok(false) };
+            let mut path = PathBuf::from(path);
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ics")) {
+                path.as_mut_os_string().push(".ics");
+            }
+            std::fs::write(&path, text)?;
+            Ok(true)
+        }
+    })
+    .await
 }
 
 // ---- sync ----
@@ -524,6 +658,24 @@ pub fn run() {
             tasks,
             tasks_with_tag,
             tasks_due_between,
+            tasks_on_calendar,
+            filter_tasks,
+            templates,
+            template_from_task,
+            template_use,
+            template_delete,
+            template_restore,
+            tasks_bulk_update,
+            tasks_bulk_complete,
+            tasks_bulk_delete,
+            tasks_bulk_restore,
+            filters,
+            filter_create,
+            filter_update,
+            filter_delete,
+            filter_restore,
+            tasks_today,
+            search,
             tags,
             task_create,
             task_update,
@@ -537,7 +689,11 @@ pub fn run() {
             event_create,
             event_update,
             event_delete,
+            event_edit_occurrence,
+            event_cancel_occurrence,
+            event_undo_cancel_occurrence,
             import_ics,
+            export_ics,
             sync_enable,
             sync_join,
             sync_disable,

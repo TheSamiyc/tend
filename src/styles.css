@@ -92,6 +92,7 @@
 /* ===== 2. Base and components ===== */
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body {
   font: var(--text-base)/1.45 var(--font); background: var(--bg); color: var(--text);
@@ -220,6 +221,11 @@ dialog::backdrop { background: var(--scrim); }
 .profile-row { display: flex; align-items: center; gap: var(--space-1); padding: 0 0 var(--space-2) var(--space-2); }
 .profile-select { flex: 1; min-width: 0; border: 0; background: transparent; font-weight: 600; padding: 0 var(--space-1); }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; box-shadow: inset 0 0 0 1px #0002; }
+.search { padding: 0 0 var(--space-2); }
+.search input { background: var(--bg); border-color: var(--line); }
+.section-title {
+  margin: var(--space-4) 0 0; font-size: var(--text-xs); color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+}
 .nav-item {
   display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left;
   min-height: var(--control); padding: 0 var(--space-3); border-radius: var(--radius-sm); color: var(--text);
@@ -242,9 +248,12 @@ main {
 }
 .view-header { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .view-header h1 { font-size: var(--text-2xl); margin: 0; flex: 1; }
+.view-header .sort-select { width: auto; flex: none; }
 .header-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
 
 /* -- Tasks -- */
+.quick-form { display: flex; gap: var(--space-2); align-items: stretch; }
+.quick-form .quick-add { flex: 1; min-width: 0; }
 .quick-add { min-height: 44px; font-size: var(--text-lg); border-color: var(--line); }
 .quick-add:hover { border-color: var(--line-strong); }
 .task-list, .subtasks { list-style: none; margin: 0; padding: 0; }
@@ -313,6 +322,24 @@ main {
   background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px var(--hour));
 }
 .cal-item.timed { position: absolute; white-space: normal; border-left: 3px solid var(--accent-fill); padding: 2px 5px; }
+.cal-item.dragging { opacity: .85; box-shadow: var(--shadow-sm); z-index: 2; cursor: grabbing; }
+.drop-target { outline: 2px solid var(--accent-fill); outline-offset: -2px; }
+.task.selected > .task-main { background: var(--accent-soft); border-radius: var(--radius-sm); }
+.bulk-bar {
+  position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3); margin-top: var(--space-4); background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm);
+}
+.template-row { display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
+.template-name { flex: 1; min-width: 0; }
+.bulk-count { font-weight: 600; font-size: var(--text-sm); }
+.agenda { overflow: auto; display: grid; gap: var(--space-5); align-content: start; max-width: 720px; }
+.agenda-day h2 { font-size: var(--text-sm); font-weight: 600; margin: 0 0 var(--space-2); color: var(--muted); }
+.agenda-day.today h2 { color: var(--accent-text); }
+.agenda-item { display: grid; grid-template-columns: 9rem 1fr; gap: var(--space-3); align-items: center; padding-block: var(--space-1); }
+.agenda-when { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.agenda .cal-item { font-size: var(--text-sm); padding: var(--space-1) var(--space-2); }
+.agenda .cal-item time { display: none; }
 .now-line { position: absolute; left: 0; right: 0; height: 2px; background: var(--danger); pointer-events: none; }
 
 /* -- Addons -- */
@@ -355,6 +382,9 @@ main {
   .task-body { align-self: stretch; justify-content: center; min-height: 44px; }
   /* Calendar cells are dense: their buttons meet WCAG's 24px minimum. */
   .cal-item { min-height: 24px; line-height: 22px; padding-block: 0; }
+  /* The agenda isn't dense: full-size rows. */
+  .agenda-item { grid-template-columns: 6.5rem 1fr; }
+  .agenda .cal-item { min-height: 44px; line-height: 1.3; white-space: normal; padding-block: var(--space-2); }
   .check input, .radio input { width: 20px; height: 20px; }
   #addon-host { left: 0; top: calc(var(--control) + var(--space-1) + env(safe-area-inset-top)); }
 }

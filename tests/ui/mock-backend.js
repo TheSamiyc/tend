@@ -13,14 +13,58 @@
     tasks: [{
       id: "t1", list_id: null, parent_id: null, title: "Water plants", notes: "", due: ymd, priority: 0,
       rrule: null, completed_at: null, tags: [], created_at: "x",
+    }, {
+      id: "t3", list_id: null, parent_id: null, title: "Answer email", notes: "", due: null, priority: 3,
+      rrule: null, completed_at: null, tags: [], created_at: "x",
     }],
+    filters: [],
+    templates: [],
   };
   const handlers = {
     profiles: () => db.profiles,
     lists: () => [],
     tags: () => [],
     tasks_due_between: () => db.tasks,
+    tasks_today: () => db.tasks,
+    // A task with time set aside for it today, 14:00 for 90 minutes.
+    tasks_on_calendar: () => [...db.tasks, {
+      id: "t2", list_id: null, parent_id: null, title: "Write report", notes: "", due: null, priority: 0, rrule: null,
+      completed_at: null, tags: [], created_at: "x", start: `${ymd}T14:00`, deadline: null, estimate_minutes: 90,
+    }],
+    search: ({ query }) => ({
+      tasks: db.tasks.filter((t) => t.title.toLowerCase().includes(query.toLowerCase())),
+      events: query.toLowerCase().includes("dentist")
+        ? [{ id: "e9", title: "Dentist", notes: "", location: "Main St", start: "2026-12-20T10:00", end: null, all_day: false, rrule: null, ics_uid: null }]
+        : [],
+    }),
     tasks: () => db.tasks,
+    // Sorted by title when asked, so tests can see the sort was passed on.
+    filter_tasks: ({ filter }) => {
+      const out = db.tasks.filter((t) => !filter.min_priority || t.priority >= filter.min_priority);
+      return filter.sort === "title" ? [...out].sort((a, b) => a.title.localeCompare(b.title)) : out;
+    },
+    filters: () => db.filters,
+    templates: () => db.templates,
+    template_from_task: ({ taskId, name }) => {
+      const t = db.tasks.find((x) => x.id === taskId);
+      const tpl = { id: `tpl${db.templates.length + 1}`, name, spec: { title: t.title, notes: "", priority: t.priority, tags: [], rrule: null, estimate_minutes: null, due_in_days: 0, due_time: null, subtasks: ["Step one"] } };
+      db.templates.push(tpl);
+      return tpl;
+    },
+    template_use: ({ id }) => ({ ...db.tasks[0], id: "made", title: db.templates.find((t) => t.id === id).spec.title }),
+    template_delete: ({ id }) => { db.templates = db.templates.filter((t) => t.id !== id); return null; },
+    tasks_bulk_update: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
+    tasks_bulk_complete: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
+    tasks_bulk_delete: () => null,
+    tasks_bulk_restore: ({ ids }) => db.tasks.filter((t) => ids.includes(t.id)),
+    filter_create: ({ name, filter }) => { const f = { id: `f${db.filters.length + 1}`, name, filter }; db.filters.push(f); return f; },
+    filter_update: ({ id, name, filter }) => {
+      const f = db.filters.find((x) => x.id === id);
+      Object.assign(f, { name, filter });
+      return f;
+    },
+    filter_delete: ({ id }) => { db.filters = db.filters.filter((f) => f.id !== id); return null; },
+    task_update: ({ id, input }) => ({ id, completed_at: null, created_at: "x", ...input }),
     task_create: ({ input }) => ({ id: "new", completed_at: null, created_at: "x", notes: "", list_id: null, parent_id: null, rrule: null, ...input }),
     task_delete: ({ id }) => { db.tasks = db.tasks.filter((t) => t.id !== id); return null; },
     task_restore: () => null,
@@ -34,6 +78,8 @@
       const a = (window.__addons ?? []).find((x) => x.manifest.id === id);
       return which === "main" ? a?.code : a?.css;
     },
+    "plugin:dialog|save": () => "C:/Users/me/Documents/tend-calendar.ics",
+    export_ics: () => true,
     app_version: () => "0.0.0-test",
     settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
     update_check: () => null,
@@ -57,7 +103,23 @@
     sync_pick_folder: () => ({ uri: "content://com.android.externalstorage.documents/tree/primary%3ASync", name: "Sync" }),
     sync_enable: () => profile("p2", "Work", "synced"),
     profile_delete: () => db.profiles,
-    events_between: () => [],
+    // A weekly standup at 09:00 that began a week ago, unless a test sets
+    // window.__noEvents.
+    events_between: () => {
+      if (window.__noEvents) return [];
+      const back = new Date(today.getTime() - 7 * 86400000);
+      const first = `${back.getFullYear()}-${pad(back.getMonth() + 1)}-${pad(back.getDate())}`;
+      const event = {
+        id: "e1", title: "Standup", notes: "", location: "", start: `${first}T09:00`, end: `${first}T09:30`,
+        all_day: false, rrule: "FREQ=WEEKLY", ics_uid: null, series_id: null, recurrence_id: null, tz: null,
+      };
+      return [{ event, start: `${ymd}T09:00`, end: `${ymd}T09:30`, recurrence_id: `${ymd}T09:00` }];
+    },
+    event_edit_occurrence: ({ seriesId, start, input }) => ({ id: `${seriesId}:${start}`, ...input }),
+    event_update: ({ id, input }) => ({ id, ...input }),
+    event_create: ({ input }) => ({ id: "new", ...input }),
+    event_cancel_occurrence: ({ seriesId, start }) => ({ id: `${seriesId}:${start}`, created: true }),
+    event_undo_cancel_occurrence: () => null,
     // Records how many addon frames were still running when the switch happened.
     profile_switch: () => { window.__framesAtSwitch = document.querySelectorAll("#addon-host iframe").length; return db.profiles; },
   };

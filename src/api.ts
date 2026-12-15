@@ -74,6 +74,64 @@ export interface Task {
   completed_at: string | null;
   tags: string[];
   created_at: string;
+  /** When work can start; it shows in Today from then. */
+  start?: string | null;
+  /** A hard deadline, besides the planned due date. */
+  deadline?: string | null;
+  estimate_minutes?: number | null;
+}
+
+export type DueFilter = "any" | "overdue" | "today" | "week" | "dated" | "undated";
+export type TaskSort = "due" | "priority" | "deadline" | "title" | "created";
+
+/** Which tasks to show and in what order. Empty parts match everything. */
+export interface TaskQuery {
+  /** List ids; "" is tasks in no list. */
+  lists: string[];
+  /** Any of these tags. */
+  tags: string[];
+  min_priority: number;
+  due: DueFilter;
+  text: string;
+  include_completed: boolean;
+  sort: TaskSort;
+}
+
+export const emptyQuery = (): TaskQuery =>
+  ({ lists: [], tags: [], min_priority: 0, due: "any", text: "", include_completed: false, sort: "due" });
+
+export interface SavedFilter {
+  id: string;
+  name: string;
+  filter: TaskQuery;
+}
+
+/** A change to many tasks. Leave a part out to keep it; null clears it. */
+export interface BulkTaskChange {
+  list_id?: string | null;
+  due?: string | null;
+  priority?: number;
+  add_tags?: string[];
+  remove_tags?: string[];
+}
+
+export interface TemplateSpec {
+  title: string;
+  notes: string;
+  priority: number;
+  tags: string[];
+  rrule: string | null;
+  estimate_minutes: number | null;
+  /** Due this many days after the day it's used. */
+  due_in_days: number | null;
+  due_time: string | null;
+  subtasks: string[];
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  spec: TemplateSpec;
 }
 
 export interface TaskInput {
@@ -85,6 +143,9 @@ export interface TaskInput {
   priority?: number;
   rrule?: string | null;
   tags?: string[];
+  start?: string | null;
+  deadline?: string | null;
+  estimate_minutes?: number | null;
 }
 
 export interface CalEvent {
@@ -97,6 +158,11 @@ export interface CalEvent {
   all_day: boolean;
   rrule: string | null;
   ics_uid: string | null;
+  /** Set on one occurrence of a repeating event that was changed on its own. */
+  series_id?: string | null;
+  recurrence_id?: string | null;
+  /** IANA time zone of start and end; null means the device's own time. */
+  tz?: string | null;
 }
 
 export interface EventInput {
@@ -107,12 +173,21 @@ export interface EventInput {
   end?: string | null;
   all_day?: boolean;
   rrule?: string | null;
+  tz?: string | null;
 }
 
 export interface Occurrence {
   event: CalEvent;
+  /** In the device's own time. */
   start: string;
   end: string;
+  /** For an occurrence of a repeating event: what the single-occurrence calls take. */
+  recurrence_id?: string | null;
+}
+
+export interface CancelledOccurrence {
+  id: string;
+  created: boolean;
 }
 
 export interface ImportSummary {
@@ -160,7 +235,26 @@ export const api = {
   tasks: (listId: string | null, includeCompleted: boolean) =>
     invoke<Task[]>("tasks", { listId, includeCompleted }),
   tasksWithTag: (tag: string) => invoke<Task[]>("tasks_with_tag", { tag }),
+  search: (query: string) => invoke<{ tasks: Task[]; events: CalEvent[] }>("search", { query }),
+  tasksToday: (until: string) => invoke<Task[]>("tasks_today", { until }),
   tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
+  tasksBulkUpdate: (ids: string[], change: BulkTaskChange) => invoke<Task[]>("tasks_bulk_update", { ids, change }),
+  tasksBulkComplete: (ids: string[]) => invoke<Task[]>("tasks_bulk_complete", { ids }),
+  tasksBulkDelete: (ids: string[]) => invoke<void>("tasks_bulk_delete", { ids }),
+  tasksBulkRestore: (ids: string[]) => invoke<Task[]>("tasks_bulk_restore", { ids }),
+  templates: () => invoke<Template[]>("templates"),
+  templateFromTask: (taskId: string, name: string) => invoke<Template>("template_from_task", { taskId, name }),
+  templateUse: (id: string, listId: string | null) => invoke<Task>("template_use", { id, listId }),
+  templateDelete: (id: string) => invoke<void>("template_delete", { id }),
+  templateRestore: (id: string) => invoke<void>("template_restore", { id }),
+  filterTasks: (filter: TaskQuery) => invoke<Task[]>("filter_tasks", { filter }),
+  filters: () => invoke<SavedFilter[]>("filters"),
+  filterCreate: (name: string, filter: TaskQuery) => invoke<SavedFilter>("filter_create", { name, filter }),
+  filterUpdate: (id: string, name: string, filter: TaskQuery) => invoke<SavedFilter>("filter_update", { id, name, filter }),
+  filterDelete: (id: string) => invoke<void>("filter_delete", { id }),
+  filterRestore: (id: string) => invoke<void>("filter_restore", { id }),
+  /** Due in the range, or with a start time in it. */
+  tasksOnCalendar: (from: string, to: string) => invoke<Task[]>("tasks_on_calendar", { from, to }),
   tags: () => invoke<string[]>("tags"),
   taskCreate: (input: TaskInput) => invoke<Task>("task_create", { input }),
   taskUpdate: (id: string, input: TaskInput) => invoke<Task>("task_update", { id, input }),
@@ -175,7 +269,15 @@ export const api = {
   eventCreate: (input: EventInput) => invoke<CalEvent>("event_create", { input }),
   eventUpdate: (id: string, input: EventInput) => invoke<CalEvent>("event_update", { id, input }),
   eventDelete: (id: string) => invoke<void>("event_delete", { id }),
+  eventEditOccurrence: (seriesId: string, start: string, input: EventInput) =>
+    invoke<CalEvent>("event_edit_occurrence", { seriesId, start, input }),
+  eventCancelOccurrence: (seriesId: string, start: string) =>
+    invoke<CancelledOccurrence>("event_cancel_occurrence", { seriesId, start }),
+  eventUndoCancelOccurrence: (cancelled: CancelledOccurrence) =>
+    invoke<void>("event_undo_cancel_occurrence", { cancelled }),
   importIcs: (text: string) => invoke<ImportSummary>("import_ics", { text }),
+  /** Desktop: `path` from the save dialog. Android: the system save screen opens. */
+  exportIcs: (path: string | null, name: string) => invoke<boolean>("export_ics", { path, name }),
 };
 
 export function taskToInput(t: Task): TaskInput {
@@ -188,5 +290,8 @@ export function taskToInput(t: Task): TaskInput {
     priority: t.priority,
     rrule: t.rrule,
     tags: t.tags,
+    start: t.start ?? null,
+    deadline: t.deadline ?? null,
+    estimate_minutes: t.estimate_minutes ?? null,
   };
 }

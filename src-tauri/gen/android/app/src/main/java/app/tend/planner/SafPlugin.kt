@@ -20,6 +20,7 @@ import java.io.File
  * (Storage Access Framework) and tend keeps permission to it. tend's sync works on a plain
  * folder, so before each sync the app copies the sync folder into its own storage ([pull]),
  * and afterwards copies this device's file back ([push]). Called from src/android_sync.rs.
+ * It also saves exported files where the person chooses ([saveFile]).
  */
 @TauriPlugin
 class SafPlugin(private val activity: Activity) : Plugin(activity) {
@@ -53,6 +54,44 @@ class SafPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       invoke.reject("tend can't keep access to that folder: ${e.message}")
     }
+  }
+
+  /** Let the person choose where to save a new file (`name`, `mime`) and write `text` to it. */
+  @Command
+  fun saveFile(invoke: Invoke) {
+    val args = invoke.getArgs()
+    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+      .addCategory(Intent.CATEGORY_OPENABLE)
+      .setType(args.getString("mime"))
+      .putExtra(Intent.EXTRA_TITLE, args.getString("name"))
+    startActivityForResult(invoke, intent, "fileChosen")
+  }
+
+  @ActivityCallback
+  fun fileChosen(invoke: Invoke, result: ActivityResult) {
+    val uri = result.data?.data
+    if (result.resultCode != Activity.RESULT_OK || uri == null) {
+      val out = JSObject()
+      out.put("saved", false)
+      invoke.resolve(out)
+      return
+    }
+    Thread {
+      try {
+        val text = invoke.getArgs().getString("text")
+        val stream = try {
+          activity.contentResolver.openOutputStream(uri, "wt")
+        } catch (e: Exception) {
+          activity.contentResolver.openOutputStream(uri, "w") // some providers don't offer "wt"
+        } ?: throw Exception("can't write the file")
+        stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        val out = JSObject()
+        out.put("saved", true)
+        invoke.resolve(out)
+      } catch (e: Exception) {
+        invoke.reject("couldn't save the file: ${e.message}")
+      }
+    }.start()
   }
 
   /** Copy sync.json and every other device's file from the sync folder into `dir`. */

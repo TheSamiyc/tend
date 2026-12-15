@@ -914,6 +914,53 @@ mod tests {
     }
 
     #[test]
+    fn occurrences_changed_on_two_devices_all_arrive() {
+        let (_d, folder, key, a, b) = pair();
+        let rule = Some("FREQ=WEEKLY;BYDAY=MO".to_string());
+        let e = a
+            .create_event(EventInput {
+                title: "Standup".into(),
+                start: "2026-12-07T09:00".into(),
+                rrule: rule,
+                ..Default::default()
+            })
+            .unwrap();
+        round(&folder, &key, &a, &b);
+        // Offline: A cancels one week, B moves another; both cancel a third.
+        a.cancel_occurrence(&e.id, "2026-12-14T09:00").unwrap();
+        let moved = EventInput { title: "Standup".into(), start: "2026-12-22T09:00".into(), ..Default::default() };
+        b.edit_occurrence(&e.id, "2026-12-21T09:00", moved).unwrap();
+        a.cancel_occurrence(&e.id, "2026-12-28T09:00").unwrap();
+        b.cancel_occurrence(&e.id, "2026-12-28T09:00").unwrap();
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            let starts: Vec<_> =
+                s.events_between("2026-12-01", "2027-01-01").unwrap().into_iter().map(|o| o.start).collect();
+            assert_eq!(starts, vec!["2026-12-07T09:00", "2026-12-22T09:00"]);
+        }
+    }
+
+    #[test]
+    fn saved_filters_and_templates_sync() {
+        let (_d, folder, key, a, b) = pair();
+        let spec = crate::TaskFilter { min_priority: 2, ..Default::default() };
+        let f = a.create_filter("Important", spec).unwrap();
+        let tpl = crate::TemplateSpec { title: "Pack".into(), subtasks: vec!["Passport".into()], ..Default::default() };
+        let tpl = b.create_template("Packing", tpl).unwrap();
+        round(&folder, &key, &a, &b);
+        assert_eq!(b.saved_filters().unwrap(), vec![f.clone()]);
+        assert_eq!(a.templates().unwrap(), vec![tpl], "templates sync too");
+        b.update_filter(&f.id, "Important!", f.filter.clone()).unwrap();
+        a.delete_filter(&f.id).unwrap();
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            assert!(s.saved_filters().unwrap().is_empty(), "the delete and the rename both arrive");
+            s.restore_filter(&f.id).unwrap();
+            assert_eq!(s.filter(&f.id).unwrap().name, "Important!");
+        }
+    }
+
+    #[test]
     fn edits_to_different_fields_both_survive() {
         let (_d, folder, key, a, b) = pair();
         let id = task(&a, "Pay rent");

@@ -151,3 +151,18 @@ pub fn disable(app: &AppHandle, id: &str, remove_copy: bool) -> Res<Profile> {
 pub fn pick(app: &AppHandle) -> Result<Picked, String> {
     saf(app).pick()
 }
+
+#[derive(Deserialize)]
+struct Saved {
+    saved: bool,
+}
+
+/// Let the person choose where to save a new file (suggesting `name`) and
+/// write `text` to it. False when they cancelled. Must not run on the main thread.
+pub fn save_file(app: &AppHandle, name: &str, mime: &str, text: &str) -> Result<bool, String> {
+    saf(app)
+        .0
+        .run_mobile_plugin::<Saved>("saveFile", serde_json::json!({ "name": name, "mime": mime, "text": text }))
+        .map(|s| s.saved)
+        .map_err(|e| e.to_string())
+}
