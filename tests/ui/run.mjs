@@ -301,6 +301,22 @@ test("Events and tasks can be dragged to a new time or day", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("The agenda lists the next two weeks day by day", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Agenda" }).click();
+  const today = page.locator(".agenda-day.today");
+  await today.waitFor();
+  const rows = await today.locator(".agenda-item").evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, " ").trim()));
+  assert(rows.length === 3, `rows: ${rows.join(" | ")}`);
+  assert(rows[0].startsWith("Due") && rows[0].includes("Water plants"), `first: ${rows[0]}`);
+  assert(/^9:00\s?AM – 9:30\s?AM Standup/.test(rows[1]), `second: ${rows[1]}`);
+  assert(/^2:00\s?PM .*Write report/.test(rows[2]), `third: ${rows[2]}`);
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByText("Nothing planned in these two weeks.").waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();
@@ -387,6 +403,9 @@ for (const scheme of ["light", "dark"]) {
     await check("month");
     await page.getByRole("button", { name: "Week" }).click();
     await check("week");
+    await page.getByRole("button", { name: "Agenda" }).click();
+    await page.locator(".agenda").waitFor();
+    await check("agenda");
     await page.getByRole("button", { name: "Profile settings" }).click();
     await page.getByRole("heading", { name: "Profile settings" }).waitFor();
     await check("profile settings", "dialog[open]");
@@ -448,6 +467,9 @@ test("On a phone every control is big enough to tap", async () => {
   problems.push(...await small("menu"));
   await page.getByRole("button", { name: "Calendar" }).click();
   problems.push(...await small("calendar"));
+  await page.getByRole("button", { name: "Agenda" }).click();
+  await page.locator(".agenda").waitFor();
+  problems.push(...await small("agenda"));
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Profile settings" }).click();
   await page.getByRole("heading", { name: "Profile settings" }).waitFor();

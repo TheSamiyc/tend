@@ -8,14 +8,17 @@ import { refresh } from "./main";
 import { icon } from "./icons";
 import { editTask } from "./tasks";
 
-type Mode = "month" | "week" | "day";
+type Mode = "month" | "week" | "day" | "agenda";
 let mode: Mode = "month";
 let cursor = startOfDay(new Date());
 
 const HOUR_PX = 48;
+/** Days the agenda shows at a time. */
+const AGENDA_DAYS = 14;
 
 function range(): [Date, Date] {
   if (mode === "day") return [cursor, addDays(cursor, 1)];
+  if (mode === "agenda") return [cursor, addDays(cursor, AGENDA_DAYS)];
   if (mode === "week") {
     const s = startOfWeek(cursor);
     return [s, addDays(s, 7)];
@@ -36,7 +39,7 @@ function title(): string {
 
 function step(dir: number) {
   if (mode === "month") cursor = new Date(cursor.getFullYear(), cursor.getMonth() + dir, 1);
-  else cursor = addDays(cursor, dir * (mode === "week" ? 7 : 1));
+  else cursor = addDays(cursor, dir * (mode === "week" ? 7 : mode === "agenda" ? AGENDA_DAYS : 1));
   refresh();
 }
 
@@ -487,6 +490,36 @@ function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
   return h("div", { class: "time-grid" }, head, allDay, scroller);
 }
 
+/** The next two weeks as a list, day by day, skipping empty days. */
+function agendaView(occ: Occurrence[], tasks: Task[]): HTMLElement {
+  const today = ymd(new Date());
+  const sections: HTMLElement[] = [];
+  for (let i = 0; i < AGENDA_DAYS; i++) {
+    const day = addDays(cursor, i);
+    const items: { sort: string; when: string; el: HTMLElement }[] = [];
+    for (const o of occ.filter((o) => onDay(o, day))) {
+      const startsToday = o.start.slice(0, 10) === ymd(day);
+      const when = o.event.all_day ? "All day" : startsToday ? `${timeLabel(o.start)} – ${timeLabel(o.end)}` : `Until ${timeLabel(o.end)}`;
+      items.push({ sort: o.event.all_day || !startsToday ? "" : o.start, when, el: chip(o) });
+    }
+    for (const t of tasks) {
+      const slot = taskSlot(t, day);
+      if (slot === null) continue;
+      const at = slot === "all-day" ? null : slot.start;
+      items.push({ sort: at ?? "", when: at ? timeLabel(at) : "Due", el: taskChip(t) });
+    }
+    if (!items.length) continue;
+    items.sort((a, b) => a.sort.localeCompare(b.sort));
+    const key = ymd(day);
+    sections.push(h("section", { class: `agenda-day${key === today ? " today" : ""}` },
+      h("h2", {}, day.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })),
+      h("ul", { class: "plain" }, ...items.map((it) => h("li", { class: "agenda-item" }, h("span", { class: "agenda-when" }, it.when), it.el))),
+    ));
+  }
+  return h("div", { class: "agenda" },
+    ...(sections.length ? sections : [h("p", { class: "empty" }, "Nothing planned in these two weeks.")]));
+}
+
 const EXPORT_NAME = "tend-calendar.ics";
 
 async function exportIcs() {
@@ -537,11 +570,13 @@ export async function renderCalendar(main: HTMLElement) {
       h("button", { class: "ghost square", "aria-label": "Previous", onclick: () => step(-1) }, icon("left")),
       h("button", { class: "ghost", onclick: () => { cursor = startOfDay(new Date()); refresh(); } }, "Today"),
       h("button", { class: "ghost square", "aria-label": "Next", onclick: () => step(1) }, icon("right")),
-      h("div", { class: "segmented" }, modeBtn("day", "Day"), modeBtn("week", "Week"), modeBtn("month", "Month")),
+      h("div", { class: "segmented" },
+        modeBtn("day", "Day"), modeBtn("week", "Week"), modeBtn("month", "Month"), modeBtn("agenda", "Agenda")),
       h("button", { class: "ghost", onclick: icsFile }, "Import / export"),
       h("button", { class: "primary", onclick: () => editEvent(null, cursor, 9) }, "New event"),
     ),
   );
   const days = mode === "day" ? [cursor] : Array.from({ length: 7 }, (_, i) => addDays(range()[0], i));
-  main.replaceChildren(header, mode === "month" ? monthView(occ, tasks) : timeGrid(occ, tasks, days));
+  const view = mode === "month" ? monthView(occ, tasks) : mode === "agenda" ? agendaView(occ, tasks) : timeGrid(occ, tasks, days);
+  main.replaceChildren(header, view);
 }
