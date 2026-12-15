@@ -4,7 +4,7 @@
 
 | Path | What it is |
 | --- | --- |
-| `crates/tend-core` | All data logic: profiles, tasks, events, repeat rules, `.ics` import. Plain Rust with tests, no UI. The MCP server reuses it. |
+| `crates/tend-core` | All data logic: profiles, tasks, events, repeat rules, `.ics` import and export. Plain Rust with tests, no UI. The MCP server reuses it. |
 | `src-tauri` | The app shell. Each command just forwards to `tend-core`. |
 | `src` | The interface: TypeScript, no framework. `api.ts` lists every command. Styles follow [DESIGN.md](DESIGN.md). |
 | `crates/tend-mcp` | The MCP server for Claude, run as `tend --mcp`. |
@@ -51,7 +51,14 @@ One occurrence of a repeating event can be changed or cancelled on its own
 `Occurrence.recurrence_id` gives it) and `cancelled`, and its id is
 `<series id>:<recurrence_id>`, so two devices changing the same occurrence
 change the same row when they sync. `.ics` import uses the same rows for
-EXDATE and RECURRENCE-ID.
+EXDATE and RECURRENCE-ID, and export writes them back out.
+
+`.ics` export names a zoned time by its IANA zone (`TZID=Asia/Tokyo`) without
+VTIMEZONE rules, which Google, Apple and Outlook calendars accept. A repeat
+rule's `UNTIL` is kept on the event's own wall clock inside tend, and written
+as UTC in a file when the event has a zone (import converts it back). Events
+tend made itself get the UID `<id>@tend`, so importing an export into the same
+profile updates them instead of duplicating them.
 
 ## Run it
 

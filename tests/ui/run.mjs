@@ -216,6 +216,19 @@ test("Search finds tasks and events", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("Events can be exported as an .ics file", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Import / export" }).click();
+  await page.getByRole("heading", { name: "Calendar file (.ics)" }).waitFor();
+  await page.getByLabel(/Export all events/).check();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("Events exported.").waitFor();
+  const [call] = await calls(page, "export_ics");
+  assert(call.args.path === "C:/Users/me/Documents/tend-calendar.ics", `path: ${call.args.path}`);
+  assert(errors.length === 0, errors.join("; "));
+});
+
 async function openStandup(page) {
   await page.getByRole("button", { name: "Calendar" }).click();
   await page.getByRole("button", { name: "Day", exact: true }).click();
@@ -292,7 +305,8 @@ test("An event can keep its own time zone", async () => {
 
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
-    const { page, errors } = await open([], { colorScheme: scheme, viewport: { width: 1200, height: 760 } });
+    // No motion: a dialog checked while it fades in would fail on contrast.
+    const { page, errors } = await open([], { colorScheme: scheme, reducedMotion: "reduce", viewport: { width: 1200, height: 760 } });
     const problems = [];
     const check = async (where, sel) => problems.push(...(await axeProblems(page, sel)).map((p) => `${where}: ${p}`));
     await check("today");

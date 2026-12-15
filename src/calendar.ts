@@ -1,8 +1,9 @@
 import { api, Occurrence, Task } from "./api";
 import {
   addDays, attempt, chooseDialog, closeDialogOf, dialog, field, h, parseLocal, repeatSelect, startOfDay, startOfWeek,
-  toast, ymd, ymdhm,
+  isPhone, toast, ymd, ymdhm,
 } from "./dom";
+import { save } from "@tauri-apps/plugin-dialog";
 import { refresh } from "./main";
 import { icon } from "./icons";
 import { editTask } from "./tasks";
@@ -318,6 +319,27 @@ function timeGrid(occ: Occurrence[], tasks: Task[], days: Date[]): HTMLElement {
   return h("div", { class: "time-grid" }, head, allDay, scroller);
 }
 
+const EXPORT_NAME = "tend-calendar.ics";
+
+async function exportIcs() {
+  let path: string | null = null;
+  if (!isPhone) {
+    path = await save({ defaultPath: EXPORT_NAME, filters: [{ name: "Calendar", extensions: ["ics"] }] });
+    if (!path) return;
+  }
+  const saved = await attempt(() => api.exportIcs(path, EXPORT_NAME));
+  if (saved) toast("Events exported.");
+}
+
+async function icsFile() {
+  const choice = await chooseDialog("Calendar file (.ics)", [
+    { value: "import", label: "Import a file", hint: "Add events from Google, Outlook or Apple Calendar." },
+    { value: "export", label: "Export all events", hint: "Save them in a file other calendar apps can open." },
+  ], "Continue");
+  if (choice === "import") await importIcs();
+  if (choice === "export") await exportIcs();
+}
+
 async function importIcs() {
   const input = h("input", { type: "file", accept: ".ics,text/calendar" });
   input.addEventListener("change", async () => {
@@ -348,7 +370,7 @@ export async function renderCalendar(main: HTMLElement) {
       h("button", { class: "ghost", onclick: () => { cursor = startOfDay(new Date()); refresh(); } }, "Today"),
       h("button", { class: "ghost square", "aria-label": "Next", onclick: () => step(1) }, icon("right")),
       h("div", { class: "segmented" }, modeBtn("day", "Day"), modeBtn("week", "Week"), modeBtn("month", "Month")),
-      h("button", { class: "ghost", onclick: importIcs }, "Import .ics"),
+      h("button", { class: "ghost", onclick: icsFile }, "Import / export"),
       h("button", { class: "primary", onclick: () => editEvent(null, cursor, 9) }, "New event"),
     ),
   );

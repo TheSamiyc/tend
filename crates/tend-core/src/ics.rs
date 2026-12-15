@@ -1,14 +1,15 @@
-//! .ics (iCalendar) import: VEVENTs with their title, notes, location,
-//! times, time zone and repeat rule, including cancelled (EXDATE) and changed
-//! (RECURRENCE-ID) occurrences. Re-importing a file updates events with the
-//! same UID instead of duplicating them. Alarms are ignored.
+//! .ics (iCalendar) import and export: VEVENTs with their title, notes,
+//! location, times, time zone and repeat rule, including cancelled (EXDATE)
+//! and changed (RECURRENCE-ID) occurrences. Re-importing a file updates events
+//! with the same UID instead of duplicating them. Alarms are ignored.
 
 use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::Serialize;
 
-use crate::time::format;
-use crate::{EventInput, Result, Store};
+use crate::events::{convert, event_from_row, parse_tz, EVENT_COLS};
+use crate::time::{format, parse};
+use crate::{Event, EventInput, Result, Store};
 
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct ImportSummary {
@@ -245,7 +246,14 @@ impl Raw {
             start: format(start.wall(zone), all_day),
             end: self.end.map(|e| format(e.wall(zone), all_day)),
             all_day,
-            rrule: self.rrule.clone(),
+            rrule: self.rrule.as_deref().map(|r| match zone {
+                // tend keeps UNTIL on the event's own wall clock.
+                Some(z) => map_until(r, |t, utc, date| match (utc, date) {
+                    (true, false) => until_value(convert(t, &Utc, &z), false, false),
+                    _ => until_value(t, date, utc),
+                }),
+                None => r.to_string(),
+            }),
             tz: zone.map(|z| z.name().to_string()),
         })
     }
@@ -327,6 +335,178 @@ impl Store {
     }
 }
 
+/// Rewrite the UNTIL part of a repeat rule. `f` gets its time (a date is its
+/// start of day), whether it was UTC (`Z`) and whether it was a date.
+fn map_until(rule: &str, f: impl Fn(NaiveDateTime, bool, bool) -> String) -> String {
+    let rule = rule.trim();
+    let rule = rule.strip_prefix("RRULE:").unwrap_or(rule);
+    rule.split(';')
+        .filter(|p| !p.is_empty())
+        .map(|part| match part.split_once('=') {
+            Some((k, v)) if k.eq_ignore_ascii_case("UNTIL") => {
+                let utc = v.ends_with('Z') || v.ends_with('z');
+                let bare = v.trim_end_matches(['Z', 'z']);
+                let parsed = if bare.len() == 8 {
+                    NaiveDate::parse_from_str(bare, "%Y%m%d").ok().map(|d| (d.and_hms_opt(0, 0, 0).unwrap(), true))
+                } else {
+                    NaiveDateTime::parse_from_str(bare, "%Y%m%dT%H%M%S").ok().map(|t| (t, false))
+                };
+                match parsed {
+                    Some((t, date)) => format!("UNTIL={}", f(t, utc, date)),
+                    None => part.to_string(),
+                }
+            }
+            _ => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn until_value(t: NaiveDateTime, date: bool, utc: bool) -> String {
+    if date {
+        t.format("%Y%m%d").to_string()
+    } else if utc {
+        t.format("%Y%m%dT%H%M%SZ").to_string()
+    } else {
+        t.format("%Y%m%dT%H%M%S").to_string()
+    }
+}
+
+/// A text value, escaped (RFC 5545 §3.3.11).
+fn escape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Add `line`, folded at 75 bytes without splitting a character (§3.1).
+fn push_line(out: &mut String, line: &str) {
+    let mut width = 0;
+    for c in line.chars() {
+        let n = c.len_utf8();
+        if width + n > 75 {
+            out.push_str("\r\n ");
+            width = 1;
+        }
+        out.push(c);
+        width += n;
+    }
+    out.push_str("\r\n");
+}
+
+/// A DTSTART, DTEND, RECURRENCE-ID or EXDATE line.
+fn time_line(name: &str, value: &str, all_day: bool, tz: Option<&str>) -> Result<String> {
+    let t = parse(value)?;
+    Ok(if all_day {
+        format!("{name};VALUE=DATE:{}", t.format("%Y%m%d"))
+    } else if let Some(z) = tz {
+        format!("{name};TZID={z}:{}", t.format("%Y%m%dT%H%M%S"))
+    } else {
+        format!("{name}:{}", t.format("%Y%m%dT%H%M%S"))
+    })
+}
+
+/// The zone an event's times are in, if it names one tend knows.
+fn event_zone(e: &Event) -> Option<Tz> {
+    if e.all_day {
+        return None;
+    }
+    e.tz.as_deref().and_then(|z| parse_tz(z).ok())
+}
+
+fn uid(e: &Event) -> String {
+    e.ics_uid.clone().unwrap_or_else(|| format!("{}@tend", e.id))
+}
+
+/// One VEVENT. `series` is set for a changed occurrence of that series.
+fn push_event(out: &mut String, e: &Event, series: Option<&Event>, exdates: &[&Event], stamp: &str) -> Result<()> {
+    let zone = event_zone(e);
+    let tz = zone.map(|z| z.name());
+    push_line(out, "BEGIN:VEVENT");
+    push_line(out, &format!("UID:{}", uid(series.unwrap_or(e))));
+    push_line(out, &format!("DTSTAMP:{stamp}"));
+    if let (Some(s), Some(rid)) = (series, &e.recurrence_id) {
+        push_line(out, &time_line("RECURRENCE-ID", rid, s.all_day, event_zone(s).map(|z| z.name()))?);
+    }
+    push_line(out, &format!("SUMMARY:{}", escape(&e.title)));
+    if !e.notes.is_empty() {
+        push_line(out, &format!("DESCRIPTION:{}", escape(&e.notes)));
+    }
+    if !e.location.is_empty() {
+        push_line(out, &format!("LOCATION:{}", escape(&e.location)));
+    }
+    push_line(out, &time_line("DTSTART", &e.start, e.all_day, tz)?);
+    if let Some(end) = &e.end {
+        push_line(out, &time_line("DTEND", end, e.all_day, tz)?);
+    }
+    if let Some(rule) = e.rrule.as_deref().filter(|r| !r.trim().is_empty()) {
+        // UNTIL must match DTSTART: a date, a floating time, or UTC with a zone.
+        let rule = map_until(rule, |t, utc, date| {
+            if e.all_day {
+                until_value(t, true, false)
+            } else {
+                let t = if date { t + chrono::Duration::seconds(86_399) } else { t };
+                match zone {
+                    Some(z) if !utc => until_value(convert(t, &z, &Utc), false, true),
+                    Some(_) => until_value(t, false, true),
+                    // tend reads a floating start's UNTIL as wall-clock either way.
+                    None => until_value(t, false, false),
+                }
+            }
+        });
+        push_line(out, &format!("RRULE:{rule}"));
+        for ex in exdates {
+            if let Some(rid) = &ex.recurrence_id {
+                push_line(out, &time_line("EXDATE", rid, e.all_day, tz)?);
+            }
+        }
+    }
+    push_line(out, "END:VEVENT");
+    Ok(())
+}
+
+impl Store {
+    /// Every event as an .ics calendar, for other calendar apps. Times with a
+    /// time zone carry its IANA name (`TZID=America/New_York`), which Google,
+    /// Apple and Outlook calendars read; no VTIMEZONE rules are written.
+    pub fn export_ics(&self) -> Result<String> {
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT {EVENT_COLS}, cancelled FROM events WHERE deleted = 0 ORDER BY start, id"))?;
+        let rows: Vec<(Event, bool)> =
+            st.query_map([], |r| Ok((event_from_row(r)?, r.get::<_, bool>(12)?)))?.collect::<rusqlite::Result<_>>()?;
+        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let mut out = String::new();
+        push_line(&mut out, "BEGIN:VCALENDAR");
+        push_line(&mut out, "VERSION:2.0");
+        push_line(&mut out, "PRODID:-//tend//tend//EN");
+        push_line(&mut out, "CALSCALE:GREGORIAN");
+        let masters: Vec<&Event> = rows.iter().filter(|(e, _)| e.series_id.is_none()).map(|(e, _)| e).collect();
+        for m in &masters {
+            let overrides: Vec<&(Event, bool)> =
+                rows.iter().filter(|(e, _)| e.series_id.as_deref() == Some(m.id.as_str())).collect();
+            let cancelled: Vec<&Event> = overrides.iter().filter(|(_, c)| *c).map(|(e, _)| e).collect();
+            push_event(&mut out, m, None, &cancelled, &stamp)?;
+            if m.rrule.is_some() {
+                for (e, _) in overrides.iter().filter(|(_, c)| !*c) {
+                    push_event(&mut out, e, Some(m), &[], &stamp)?;
+                }
+            }
+        }
+        push_line(&mut out, "END:VCALENDAR");
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,5 +564,74 @@ END:VCALENDAR\r\n";
         let r = s.import_ics(ics).unwrap();
         assert_eq!(r, ImportSummary { added: 0, updated: 3, skipped: 1 });
         assert_eq!(s.events_between_in("2026-12-01", "2027-01-01", &madrid).unwrap().len(), 4);
+    }
+
+    fn input(title: &str, start: &str, end: Option<&str>) -> EventInput {
+        EventInput {
+            title: title.into(),
+            notes: String::new(),
+            location: String::new(),
+            start: start.into(),
+            end: end.map(Into::into),
+            all_day: start.len() == 10,
+            rrule: None,
+            tz: None,
+        }
+    }
+
+    #[test]
+    fn export_round_trips() {
+        let a = Store::open_in_memory().unwrap();
+        let weekly = a
+            .create_event(EventInput {
+                rrule: Some("FREQ=WEEKLY;UNTIL=20261228T090000".into()),
+                tz: Some("Asia/Tokyo".into()),
+                notes: "Bring: notes, laptop; coffee\nSecond line \\ done".into(),
+                ..input("Weekly", "2026-12-07T09:00", Some("2026-12-07T09:30"))
+            })
+            .unwrap();
+        a.cancel_occurrence(&weekly.id, "2026-12-14T09:00").unwrap();
+        a.edit_occurrence(
+            &weekly.id,
+            "2026-12-21T09:00",
+            EventInput { tz: Some("Asia/Tokyo".into()), ..input("Weekly (late)", "2026-12-21T11:00", None) },
+        )
+        .unwrap();
+        a.create_event(EventInput {
+            location: "Café São Paulo, sala 3".into(),
+            ..input(
+                "Holiday — a long title with ünïcödé that needs folding across lines",
+                "2026-12-25",
+                Some("2026-12-26"),
+            )
+        })
+        .unwrap();
+        a.create_event(input("Floating", "2026-12-10T15:00", None)).unwrap();
+        let gone = a.create_event(input("Deleted", "2026-12-11T15:00", None)).unwrap();
+        a.delete_event(&gone.id).unwrap();
+
+        let text = a.export_ics().unwrap();
+        assert!(text.lines().all(|l| l.trim_end_matches('\r').len() <= 75), "lines are folded");
+        assert!(text.contains("RRULE:FREQ=WEEKLY;UNTIL=20261228T000000Z"), "UNTIL is UTC for a zoned start");
+        assert!(!text.contains("Deleted"));
+
+        let madrid: Tz = "Europe/Madrid".parse().unwrap();
+        let read = |s: &Store| -> Vec<(String, String, String, String, String)> {
+            s.events_between_in("2026-12-01", "2027-01-01", &madrid)
+                .unwrap()
+                .into_iter()
+                .map(|o| (o.start, o.end, o.event.title, o.event.notes, o.event.location))
+                .collect()
+        };
+        let b = Store::open_in_memory().unwrap();
+        assert_eq!(b.import_ics(&text).unwrap(), ImportSummary { added: 3, updated: 1, skipped: 0 });
+        let want = read(&a);
+        assert_eq!(want.len(), 5);
+        assert_eq!(read(&b), want);
+        assert_eq!(b.export_ics().unwrap().lines().filter(|l| l.starts_with("RRULE")).count(), 1);
+
+        // Importing the export into the same profile updates, not duplicates.
+        assert_eq!(a.import_ics(&text).unwrap(), ImportSummary { added: 0, updated: 4, skipped: 0 });
+        assert_eq!(read(&a), want);
     }
 }

@@ -206,6 +206,8 @@ export const api = {
   eventUndoCancelOccurrence: (cancelled: CancelledOccurrence) =>
     invoke<void>("event_undo_cancel_occurrence", { cancelled }),
   importIcs: (text: string) => invoke<ImportSummary>("import_ics", { text }),
+  /** Desktop: `path` from the save dialog. Android: the system save screen opens. */
+  exportIcs: (path: string | null, name: string) => invoke<boolean>("export_ics", { path, name }),
 };
 
 export function taskToInput(t: Task): TaskInput {

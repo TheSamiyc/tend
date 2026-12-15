@@ -243,6 +243,33 @@ fn import_ics(state: State<AppState>, text: String) -> Res<ImportSummary> {
     write(&state, |s| s.import_ics(&text))
 }
 
+/// Save every event as an .ics file. On the desktop it goes to `path`, which
+/// the person chose in the save dialog; on Android the system's save screen
+/// opens, suggesting `name`. False when the person cancelled.
+#[tauri::command]
+async fn export_ics(app: tauri::AppHandle, path: Option<String>, name: String) -> Res<bool> {
+    let text = app.state::<AppState>().store.lock().unwrap().export_ics()?;
+    blocking(move || {
+        #[cfg(target_os = "android")]
+        {
+            let _ = path;
+            android_sync::save_file(&app, &name, "text/calendar", &text).map_err(tend_core::Error::Invalid)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (app, name);
+            let Some(path) = path else { return Ok(false) };
+            let mut path = PathBuf::from(path);
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ics")) {
+                path.as_mut_os_string().push(".ics");
+            }
+            std::fs::write(&path, text)?;
+            Ok(true)
+        }
+    })
+    .await
+}
+
 // ---- sync ----
 
 /// Run blocking sync work off the main thread (on Android it waits for the
@@ -570,6 +597,7 @@ pub fn run() {
             event_cancel_occurrence,
             event_undo_cancel_occurrence,
             import_ics,
+            export_ics,
             sync_enable,
             sync_join,
             sync_disable,

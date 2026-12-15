@@ -77,7 +77,7 @@ fn instant<Z: TimeZone>(z: &Z, t: NaiveDateTime) -> DateTime<Z> {
 }
 
 /// Wall-clock time `t` in `from`, as a wall-clock time in `to`.
-fn convert<A: TimeZone, B: TimeZone>(t: NaiveDateTime, from: &A, to: &B) -> NaiveDateTime {
+pub(crate) fn convert<A: TimeZone, B: TimeZone>(t: NaiveDateTime, from: &A, to: &B) -> NaiveDateTime {
     instant(from, t).with_timezone(to).naive_local()
 }
 
@@ -109,7 +109,7 @@ impl EventInput {
     }
 }
 
-const EVENT_COLS: &str =
+pub(crate) const EVENT_COLS: &str =
     "id, title, notes, location, start, end, all_day, rrule, ics_uid, series_id, recurrence_id, tz";
 
 /// What `cancel_occurrence` did, so it can be undone.
@@ -126,7 +126,7 @@ pub(crate) fn occurrence_id(series_id: &str, recurrence_id: &str) -> String {
     format!("{series_id}:{recurrence_id}")
 }
 
-fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
+pub(crate) fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
     Ok(Event {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -345,7 +345,15 @@ impl Store {
     }
 
     pub(crate) fn event_id_by_uid(&self, uid: &str) -> Result<Option<String>> {
-        Ok(self.conn.query_row("SELECT id FROM events WHERE ics_uid = ?1", [uid], |r| r.get(0)).optional()?)
+        // tend's own export names events `<id>@tend`.
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM events WHERE ics_uid = ?1 OR (ics_uid IS NULL AND id || '@tend' = ?1)",
+                [uid],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Every occurrence that overlaps `[from, to)` (the device's own time),

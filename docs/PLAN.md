@@ -15,7 +15,7 @@ Agreed on 2026-12-14. Windows and Android first.
 - Repo and Tauri app set up
 - Profiles: each one is its own data file with its own tasks, calendar and addon settings. Switch from a menu
 - Tasks: due dates, priorities, lists, subtasks, tags, repeating tasks
-- Calendar: day, week and month views, repeating events, `.ics` import
+- Calendar: day, week and month views, repeating events, `.ics` import and export
 - Done when it runs on Windows
 
 ### 2. Notifications, sync and Android

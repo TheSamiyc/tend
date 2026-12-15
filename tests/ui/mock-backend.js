@@ -42,6 +42,8 @@
       const a = (window.__addons ?? []).find((x) => x.manifest.id === id);
       return which === "main" ? a?.code : a?.css;
     },
+    "plugin:dialog|save": () => "C:/Users/me/Documents/tend-calendar.ics",
+    export_ics: () => true,
     app_version: () => "0.0.0-test",
     settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
     update_check: () => null,
