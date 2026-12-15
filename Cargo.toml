@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tend-core", "src-tauri"]
+members = ["crates/tend-core", "crates/tend-mcp", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

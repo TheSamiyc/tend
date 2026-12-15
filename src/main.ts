@@ -50,9 +50,25 @@ function activeProfile(): Profile | undefined {
   return state.profiles?.profiles.find((p) => p.id === state.profiles?.active);
 }
 
+function claudeSection(snippet: string): Node[] {
+  return [
+    h("h3", {}, "Claude"),
+    h("p", { class: "hint" },
+      "Let Claude Desktop read and edit your tasks and calendar. In Claude Desktop, open Settings → Developer → Edit Config, " +
+      "paste this into the file (merge it with anything already there), save, and restart Claude Desktop. " +
+      "Claude only sees profiles with \"Let Claude see this profile\" turned on."),
+    h("pre", { class: "snippet" }, snippet),
+    h("button", { type: "button", class: "ghost", onclick: async () => {
+      await navigator.clipboard.writeText(snippet);
+      toast("Copied.");
+    } }, "Copy"),
+  ];
+}
+
 async function settingsDialog() {
   const s = await attempt(() => api.settingsGet());
   if (!s) return;
+  const snippet = isPhone ? null : await attempt(() => api.mcpConfig());
   const check = (name: string, on: boolean, label: string) =>
     h("label", { class: "check" }, h("input", { type: "checkbox", name, checked: on }), h("span", {}, label));
   const data = await dialog("Settings", [
@@ -67,6 +83,7 @@ async function settingsDialog() {
     isPhone ? null : h("h3", {}, "App"),
     isPhone ? null : check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
     isPhone ? null : check("autostart", s.autostart, "Start tend when you sign in"),
+    ...(snippet ? claudeSection(snippet) : []),
   ].filter(Boolean) as Node[]);
   if (!data) return;
   await attempt(() => api.settingsSet({

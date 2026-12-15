@@ -77,6 +77,11 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
+    /// Changes whenever another connection (the MCP server, sync) commits.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     fn init(conn: Connection) -> Result<Self> {
         // The app and background sync can both write; wait instead of failing.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
