@@ -70,6 +70,53 @@ CREATE TABLE IF NOT EXISTS notified (
     at TEXT NOT NULL
 );
 "#,
+    r#"
+-- Sync format 2: what was last synced, field by field, with stamps.
+CREATE TABLE sync_fields (
+    tbl TEXT NOT NULL,
+    id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    stamp TEXT NOT NULL,
+    base TEXT,
+    PRIMARY KEY (tbl, id, field)
+) WITHOUT ROWID;
+-- Fields two devices changed without seeing each other's edit.
+CREATE TABLE sync_conflicts (
+    at TEXT NOT NULL,
+    device TEXT NOT NULL,
+    tbl TEXT NOT NULL,
+    item TEXT NOT NULL,
+    field TEXT NOT NULL,
+    kept TEXT NOT NULL,
+    lost TEXT NOT NULL,
+    lost_stamp TEXT NOT NULL,
+    UNIQUE (tbl, item, field, lost_stamp)
+);
+CREATE TABLE sync_runs (
+    at TEXT NOT NULL,
+    pulled INTEGER NOT NULL DEFAULT 0,
+    devices INTEGER NOT NULL DEFAULT 0,
+    published INTEGER NOT NULL DEFAULT 0,
+    conflicts INTEGER NOT NULL DEFAULT 0,
+    problems TEXT NOT NULL DEFAULT '[]',
+    error TEXT
+);
+CREATE TABLE sync_devices (
+    device TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    written_at TEXT NOT NULL,
+    merged_at TEXT NOT NULL,
+    format INTEGER NOT NULL,
+    -- Size and modification time of its file when last merged, so an
+    -- unchanged file isn't decrypted again.
+    file TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE sync_meta (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
+"#,
 ];
 
 impl Store {
