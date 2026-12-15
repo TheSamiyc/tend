@@ -10,6 +10,15 @@ const { chromium } = require("playwright");
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const mock = readFileSync(new URL("./mock-backend.js", import.meta.url), "utf8");
 const PORT = 1499;
+const axeSource = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
+
+/** WCAG 2.1 A and AA problems axe finds on the page (or in `selector`). */
+async function axeProblems(page, selector) {
+  if (!(await page.evaluate(() => "axe" in window))) await page.addScriptTag({ content: axeSource });
+  const result = await page.evaluate((sel) =>
+    window.axe.run(sel ? document.querySelector(sel) : document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }), selector);
+  return result.violations.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(", ")}`);
+}
 
 const server = spawn("npx", ["vite", "--port", String(PORT), "--strictPort"], { cwd: root, stdio: "pipe", detached: true });
 // Stop vite (and npx around it) however this script ends.
@@ -27,9 +36,9 @@ const test = (name, fn) => tests.push({ name, fn });
 const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
-async function open(addons = [], pageOptions = {}, homeSync = "synced") {
+async function open(addons = [], pageOptions = {}, homeSync = "synced", profileColor = "#6b8afd") {
   const page = await browser.newPage(pageOptions);
-  await page.addInitScript((m) => { window.__homeSync = m; }, homeSync);
+  await page.addInitScript(([m, c]) => { window.__homeSync = m; window.__profileColor = c; }, [homeSync, profileColor]);
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript((a) => { window.__addons = a; }, addons);
@@ -169,6 +178,85 @@ test("Theme addons are off while the addons dialog is open", async () => {
   assert((await page.locator("style[data-addon]").count()) === 0, "theme still applied in the addons dialog");
   await page.getByRole("button", { name: "Done" }).click();
   await page.waitForFunction(() => document.querySelector("style[data-addon]"));
+});
+
+for (const scheme of ["light", "dark"]) {
+  test(`Main views pass an accessibility check (${scheme})`, async () => {
+    const { page, errors } = await open([], { colorScheme: scheme, viewport: { width: 1200, height: 760 } });
+    const problems = [];
+    const check = async (where, sel) => problems.push(...(await axeProblems(page, sel)).map((p) => `${where}: ${p}`));
+    await check("today");
+    await page.getByRole("button", { name: "Calendar" }).click();
+    await page.getByRole("button", { name: "Month" }).waitFor();
+    await check("month");
+    await page.getByRole("button", { name: "Week" }).click();
+    await check("week");
+    await page.getByRole("button", { name: "Profile settings" }).click();
+    await page.getByRole("heading", { name: "Profile settings" }).waitFor();
+    await check("profile settings", "dialog[open]");
+    assert(problems.length === 0, problems.join(" | "));
+    assert(errors.length === 0, errors.join("; "));
+  });
+}
+
+test("Any profile color keeps buttons and tags readable", async () => {
+  const ratio = (page, sel, against) => page.evaluate(([s, a]) => {
+    const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+    const lum = (c) => { const v = rgb(c).map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+    const el = document.querySelector(s);
+    const fg = getComputedStyle(el).color;
+    const bg = a === "own" ? getComputedStyle(el).backgroundColor : getComputedStyle(document.body).backgroundColor;
+    const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }, [sel, against]);
+  const colors = ["#6b8afd", "#ffd400", "#7fe3c0", "#1b2a4a", "#ff2d55", "#ffffff", "#000000", "#888888"];
+  const bad = [];
+  for (const scheme of ["light", "dark"]) {
+    for (const c of colors) {
+      const { page } = await open([], { colorScheme: scheme }, "synced", c);
+      await page.getByRole("button", { name: "Calendar" }).click();
+      const button = await ratio(page, "button.primary", "own");
+      const today = await ratio(page, ".cell.today .daynum", "own");
+      // A tag chip: the accent as text on the page.
+      await page.evaluate(() => { const t = document.createElement("span"); t.className = "chip tag probe"; t.textContent = "#x"; document.querySelector("main").append(t); });
+      const tag = await ratio(page, ".chip.tag.probe", "page");
+      for (const [what, r] of [["button", button], ["today", today], ["tag", tag]]) {
+        if (r < 4.5) bad.push(`${scheme} ${c} ${what} ${r.toFixed(2)}`);
+      }
+      await page.close();
+    }
+  }
+  assert(bad.length === 0, bad.join(", "));
+});
+
+test("On a phone every control is big enough to tap", async () => {
+  const { page } = await open([], { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  const small = async (where) => (await page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll("button, select, input:not([type=checkbox]):not([type=radio]), .task-main, .check")) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || el.closest("[hidden]")) continue;
+      if (getComputedStyle(el).visibility === "hidden") continue;
+      // Off screen (the closed menu) doesn't count.
+      if (r.right <= 0 || r.left >= innerWidth) continue;
+      // Dense calendar items: WCAG 2.5.8's 24px minimum; everything else 44px.
+      const min = el.matches(".daynum, .cal-item, .more") ? 24 : 44;
+      if (r.height < min || (el.matches(".icon, .daynum") && r.width < min)) {
+        out.push(`${el.getAttribute("aria-label") || el.textContent.trim().slice(0, 20) || el.className} ${Math.round(r.width)}x${Math.round(r.height)}`);
+      }
+    }
+    return out;
+  })).map((s) => `${where}: ${s}`);
+  const problems = [...await small("today")];
+  await page.getByRole("button", { name: "Menu" }).click();
+  problems.push(...await small("menu"));
+  await page.getByRole("button", { name: "Calendar" }).click();
+  problems.push(...await small("calendar"));
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Profile settings" }).click();
+  await page.getByRole("heading", { name: "Profile settings" }).waitFor();
+  problems.push(...await small("profile settings"));
+  assert(problems.length === 0, problems.join(" | "));
 });
 
 let failed = 0;

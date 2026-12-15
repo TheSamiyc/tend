@@ -156,13 +156,16 @@ const PRELUDE = `
 
 function frameStyles(): string {
   const cs = getComputedStyle(document.documentElement);
-  const vars = ["--accent", "--bg", "--panel", "--line", "--text", "--muted", "--danger", "--font"]
+  const vars = ["--accent", "--accent-fill", "--on-accent", "--accent-text", "--bg", "--panel", "--line", "--line-strong",
+    "--text", "--muted", "--danger", "--font", "--radius"]
     .map((v) => `${v}: ${cs.getPropertyValue(v)};`).join(" ");
   return `:root { ${vars} color-scheme: light dark; }
     body { margin: 0; padding: 24px 32px; font: 14px/1.45 var(--font); background: var(--bg); color: var(--text); }
     h1 { font-size: 22px; margin: 0 0 16px; }
-    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
-    input, select, textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+    button { font: inherit; font-weight: 600; min-height: 32px; padding: 0 12px; border-radius: calc(var(--radius) - 2px); border: 0; background: var(--accent-fill); color: var(--on-accent); cursor: pointer; }
+    input, select, textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line-strong); border-radius: calc(var(--radius) - 2px); min-height: 32px; padding: 0 8px; }
+    :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+    a { color: var(--accent-text); }
     label { display: inline-flex; gap: 6px; align-items: center; margin: 0 12px 12px 0; }
     .cards { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; min-width: 140px; }

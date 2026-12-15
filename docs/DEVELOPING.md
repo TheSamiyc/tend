@@ -6,7 +6,7 @@
 | --- | --- |
 | `crates/tend-core` | All data logic: profiles, tasks, events, repeat rules, `.ics` import. Plain Rust with tests, no UI. The MCP server reuses it. |
 | `src-tauri` | The app shell. Each command just forwards to `tend-core`. |
-| `src` | The interface: TypeScript, no framework. `api.ts` lists every command. |
+| `src` | The interface: TypeScript, no framework. `api.ts` lists every command. Styles follow [DESIGN.md](DESIGN.md). |
 | `crates/tend-mcp` | The MCP server for Claude, run as `tend --mcp`. |
 | `addons` | Sample addons, bundled into the app so they can be installed from Settings. |
 

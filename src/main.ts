@@ -7,6 +7,8 @@ import { manageAddons } from "./addon-settings";
 import { renderTasks, TaskFilter } from "./tasks";
 import { renderCalendar } from "./calendar";
 import { startUpdateChecks, updatesSection } from "./updates";
+import { icon } from "./icons";
+import { applyAccent, DEFAULT_COLOR } from "./theme";
 
 export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "addon"; id: string };
 
@@ -153,7 +155,7 @@ function syncSection(p: Profile): HTMLElement {
 
 async function profileDialog(existing?: Profile) {
   const name = h("input", { name: "name", required: true, value: existing?.name ?? "", placeholder: "e.g. Work" });
-  const color = h("input", { name: "color", type: "color", value: existing?.color ?? "#6b8afd" });
+  const color = h("input", { name: "color", type: "color", value: existing?.color ?? DEFAULT_COLOR });
   const claude = h("input", { type: "checkbox", name: "claude", checked: existing?.claude_access ?? false });
   const notify = h("input", { type: "checkbox", name: "notify", checked: existing?.notify ?? true });
   let deleted = false;
@@ -243,7 +245,7 @@ function sidebar(): HTMLElement {
     h("div", { class: "profile-row" },
       h("span", { class: "dot", style: `background:${profile?.color ?? "#888"}` }),
       switcher,
-      h("button", { class: "icon", title: "Profile settings", "aria-label": "Profile settings", onclick: () => profileDialog(profile) }, "⚙"),
+      h("button", { class: "icon", title: "Profile settings", "aria-label": "Profile settings", onclick: () => profileDialog(profile) }, icon("settings")),
     ),
     h("nav", {},
       nav("Today", isTasks("today"), () => go({ kind: "tasks", filter: { kind: "today" } })),
@@ -262,7 +264,7 @@ function sidebar(): HTMLElement {
           state.view = { kind: "tasks", filter: { kind: "list", id: l.id } };
           await refresh();
         }
-      } }, "+"),
+      } }, icon("plus")),
     ),
     h("nav", {}, ...state.lists.map((l) => nav(l.name, isTasks("list", l.id), () => go({ kind: "tasks", filter: { kind: "list", id: l.id } })))),
     state.tags.length ? h("div", { class: "nav-heading" }, h("span", {}, "Tags")) : null,
@@ -282,10 +284,10 @@ function sidebar(): HTMLElement {
 async function render() {
   if (!state.profiles) return;
   const main = h("main", {});
-  const menu = h("button", { class: "icon menu-toggle", "aria-label": "Menu", onclick: () => { state.navOpen = !state.navOpen; render(); } }, "☰");
+  const menu = h("button", { class: "icon menu-toggle", "aria-label": "Menu", onclick: () => { state.navOpen = !state.navOpen; render(); } }, icon("menu"));
   const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
   app.replaceChildren(sidebar(), scrim ?? "", h("div", { class: "content" }, h("div", { class: "topbar" }, menu), main));
-  document.documentElement.style.setProperty("--accent", activeProfile()?.color ?? "#6b8afd");
+  applyAccent(activeProfile()?.color ?? DEFAULT_COLOR);
   const v = state.view;
   showAddon(v.kind === "addon" ? v.id : null);
   if (v.kind === "calendar") await renderCalendar(main);
@@ -294,6 +296,8 @@ async function render() {
 
 attempt(refresh);
 startUpdateChecks();
+// The accent's text and fill colors depend on light or dark mode.
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => render());
 // Another device's edits arrived for the open profile.
 listen("data-changed", () => attempt(refresh));
 addEventListener("tend-data-changed", () => attempt(refresh));
