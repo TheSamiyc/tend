@@ -117,6 +117,45 @@ CREATE TABLE sync_meta (
     v TEXT NOT NULL
 );
 "#,
+    r#"
+-- One occurrence of a repeating event, changed or cancelled on its own. Its
+-- id is "<series id>:<recurrence_id>", so two devices that change the same
+-- occurrence change the same row. recurrence_id is the occurrence's original
+-- start, in the series' format.
+ALTER TABLE events ADD COLUMN series_id TEXT;
+ALTER TABLE events ADD COLUMN recurrence_id TEXT;
+ALTER TABLE events ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+-- An IANA time zone (e.g. America/New_York) the event's times are in; NULL
+-- means the device's own time, as before.
+ALTER TABLE events ADD COLUMN tz TEXT;
+-- Tasks: when work can start (it shows in Today from then), a hard
+-- deadline besides the planned due date, and an estimate in minutes.
+ALTER TABLE tasks ADD COLUMN start TEXT;
+ALTER TABLE tasks ADD COLUMN deadline TEXT;
+ALTER TABLE tasks ADD COLUMN estimate INTEGER;
+CREATE INDEX events_series ON events(series_id) WHERE series_id IS NOT NULL;
+"#,
+    r#"
+-- Task filters saved by name. spec is a JSON TaskFilter.
+CREATE TABLE filters (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    spec TEXT NOT NULL DEFAULT '{}',
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+-- Task templates. spec is a JSON TemplateSpec.
+CREATE TABLE templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    spec TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+"#,
 ];
 
 impl Store {

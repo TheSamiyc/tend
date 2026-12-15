@@ -5,16 +5,20 @@
 //! this crate, so they always agree on the data format.
 
 pub mod addons;
+pub mod bulk;
 pub mod error;
 pub mod events;
+pub mod filters;
 pub mod ics;
 mod merge;
 pub mod profiles;
 pub mod recurrence;
 pub mod reminders;
+pub mod search;
 pub mod store;
 pub mod sync;
 pub mod tasks;
+pub mod templates;
 mod time;
 
 /// Parse a stored date or date-time (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`).
@@ -28,11 +32,15 @@ pub fn time_format(dt: chrono::NaiveDateTime, date_only: bool) -> String {
     time::format(dt, date_only)
 }
 
+pub use bulk::BulkTaskChange;
 pub use error::{Error, Result};
-pub use events::{Event, EventInput, Occurrence};
+pub use events::{CancelledOccurrence, Event, EventInput, Occurrence};
+pub use filters::{DueFilter, SavedFilter, TaskFilter, TaskSort};
 pub use ics::ImportSummary;
 pub use profiles::{KeyStore, Profile, ProfileManager, SyncJob, SyncMode, SyncRemote};
 pub use reminders::{split_gap, Reminder, ReminderSettings};
+pub use search::SearchResults;
 pub use store::Store;
 pub use sync::{SyncConflict, SyncDevice, SyncReport, SyncRun};
 pub use tasks::{List, Task, TaskInput};
+pub use templates::{Template, TemplateSpec};

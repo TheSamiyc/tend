@@ -180,17 +180,342 @@ test("Theme addons are off while the addons dialog is open", async () => {
   await page.waitForFunction(() => document.querySelector("style[data-addon]"));
 });
 
+test("A task can have a start date, a deadline and an estimate", async () => {
+  const { page } = await open();
+  await page.getByText("Water plants").click();
+  await page.getByRole("heading", { name: "Edit task" }).waitFor();
+  await page.getByLabel("Estimate").fill("an hour");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Write the estimate like").waitFor();
+  assert((await calls(page, "task_update")).length === 0, "an unreadable estimate must not be saved");
+  await page.getByText("Water plants").click();
+  await page.getByLabel("Starts").fill("2026-12-10");
+  await page.getByLabel("Deadline").fill("2026-12-31");
+  await page.getByLabel("Estimate").fill("1h 30m");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_update"));
+  const [c] = await calls(page, "task_update");
+  const i = c.args.input;
+  assert(i.start === "2026-12-10" && i.deadline === "2026-12-31" && i.estimate_minutes === 90, JSON.stringify(i));
+  assert((await calls(page, "tasks_today")).length > 0, "Today should load from tasks_today");
+});
+
+test("Search finds tasks and events", async () => {
+  const { page, errors } = await open();
+  const box = page.getByRole("searchbox", { name: "Search tasks and events" });
+  await box.fill("water");
+  await box.press("Enter");
+  await page.getByRole("heading", { name: "Search: water" }).waitFor();
+  assert(await page.getByText("Water plants").isVisible(), "task not shown");
+  await box.fill("dentist");
+  await box.press("Enter");
+  await page.getByRole("heading", { name: "Search: dentist" }).waitFor();
+  await page.getByText("No tasks match.").waitFor();
+  await page.getByRole("button", { name: /Dentist/ }).click();
+  await page.getByRole("heading", { name: "Edit event" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Events can be exported as an .ics file", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Import / export" }).click();
+  await page.getByRole("heading", { name: "Calendar file (.ics)" }).waitFor();
+  await page.getByLabel(/Export all events/).check();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("Events exported.").waitFor();
+  const [call] = await calls(page, "export_ics");
+  assert(call.args.path === "C:/Users/me/Documents/tend-calendar.ics", `path: ${call.args.path}`);
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Tasks with a start time take their place in the day grid", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  const block = page.locator(".day-col .cal-item.timed", { hasText: "Write report" });
+  await block.waitFor();
+  const box = await block.evaluate((el) => ({ top: el.offsetTop, height: el.offsetHeight }));
+  assert(box.top === 14 * 48 && box.height === 72, `placed at ${box.top}px, ${box.height}px tall`);
+  assert(await page.locator(".allday-cell .task-item", { hasText: "Water plants" }).isVisible(), "due task in the all-day row");
+  await block.click();
+  await page.getByRole("heading", { name: "Edit task" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+/** Drag `from` (a locator) with the mouse until its top-left is at (x, y) of the page. */
+async function drag(page, from, x, y) {
+  const b = await from.boundingBox();
+  await page.mouse.move(b.x + 10, b.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 20, b.y + 15, { steps: 3 });
+  await page.mouse.move(x + 10, y + 5, { steps: 8 });
+  await page.mouse.up();
+}
+
+/** The day and week grid scroll to 7 AM once drawn; positions are read after that. */
+const gridSettled = (page, days) => page.waitForFunction((n) =>
+  document.querySelectorAll(".grid-head .grid-day").length === n && document.querySelector(".grid-scroll")?.scrollTop > 0, days);
+
+test("Events and tasks can be dragged to a new time or day", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  await gridSettled(page, 1);
+  // A task's start time, two hours later (snapped to 15 minutes).
+  const block = page.locator(".day-col .cal-item.timed", { hasText: "Write report" });
+  const b = await block.boundingBox();
+  await drag(page, block, b.x, b.y + 2 * 48 + 4);
+  await page.getByText('Moved "Write report".').waitFor();
+  const [upd] = await calls(page, "task_update");
+  assert(upd.args.id === "t2" && upd.args.input.start.endsWith("T16:00"), `task start: ${upd.args.input.start}`);
+  assert(upd.args.input.estimate_minutes === 90, "the rest of the task is kept");
+  await page.waitForTimeout(150);
+  assert((await page.locator("dialog[open]").count()) === 0, "a drag must not open the task");
+
+  // One occurrence of a repeating event, to another day at the same time.
+  await page.getByRole("button", { name: "Week", exact: true }).click();
+  await gridSettled(page, 7);
+  const standup = page.locator(".day-col .cal-item.timed", { hasText: "Standup" });
+  const own = await standup.evaluate((el) => el.closest(".day-col").dataset.day);
+  const other = page.locator(`.day-col:not([data-day="${own}"])`).first();
+  const otherDay = await other.getAttribute("data-day");
+  const s = await standup.boundingBox();
+  const o = await other.boundingBox();
+  await drag(page, standup, o.x + 4, s.y);
+  await page.getByRole("heading", { name: "Move which events?" }).waitFor();
+  await page.getByRole("button", { name: "Move" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_edit_occurrence"));
+  const [edit] = await calls(page, "event_edit_occurrence");
+  assert(edit.args.input.start === `${otherDay}T09:00` && edit.args.input.end === `${otherDay}T09:30`,
+    `occurrence moved to ${edit.args.input.start}–${edit.args.input.end}`);
+  assert(edit.args.input.rrule === null, "a moved occurrence doesn't repeat");
+
+  // A task due on a day, to another day in the month view.
+  await page.getByRole("button", { name: "Month" }).click();
+  const chip = page.locator(".month .task-item", { hasText: "Water plants" });
+  const from = await chip.evaluate((el) => el.closest(".cell").dataset.day);
+  const cells = page.locator(".month .cell[data-day]");
+  const to = await cells.evaluateAll((els, f) => els.map((e) => e.dataset.day).find((d) => d !== f), from);
+  const c = await page.locator(`.month .cell[data-day="${to}"]`).boundingBox();
+  await drag(page, chip, c.x + 4, c.y + c.height - 20);
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "task_update").length === 2);
+  const due = (await calls(page, "task_update"))[1].args.input.due;
+  assert(due === to, `due moved to ${due}, wanted ${to}`);
+  await page.waitForTimeout(150);
+  assert((await page.locator("dialog[open]").count()) === 0, "a drag must not open anything");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("The agenda lists the next two weeks day by day", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Agenda" }).click();
+  const today = page.locator(".agenda-day.today");
+  await today.waitFor();
+  const rows = await today.locator(".agenda-item").evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, " ").trim()));
+  assert(rows.length === 3, `rows: ${rows.join(" | ")}`);
+  assert(rows[0].startsWith("Due") && rows[0].includes("Water plants"), `first: ${rows[0]}`);
+  assert(/^9:00\s?AM – 9:30\s?AM Standup/.test(rows[1]), `second: ${rows[1]}`);
+  assert(/^2:00\s?PM .*Write report/.test(rows[2]), `third: ${rows[2]}`);
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByText("Nothing planned in these two weeks.").waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Filters can be saved, edited and deleted, and lists sorted", async () => {
+  const { page, errors } = await open();
+  // Sort All tasks by title: kept on this device.
+  await page.getByRole("button", { name: "All tasks" }).click();
+  await page.getByRole("heading", { name: "All tasks" }).waitFor();
+  await page.getByLabel("Sort by").selectOption("title");
+  await page.waitForFunction(() => document.querySelector(".task-list")?.textContent.indexOf("Answer email") === 0 ||
+    [...document.querySelectorAll(".task-list > li")][0]?.textContent.includes("Answer email"));
+  assert(await page.evaluate(() => localStorage.getItem("tend.sort.all")) === "title", "sort kept");
+
+  await page.getByRole("button", { name: "New filter" }).click();
+  await page.getByRole("heading", { name: "New filter" }).waitFor();
+  const dlg = page.locator("dialog[open]");
+  await dlg.getByLabel("Name").fill("Important");
+  await dlg.locator("select[name=min_priority]").selectOption({ label: "High only" });
+  await dlg.getByLabel("Tags (any of them)").fill("#Home, work");
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("heading", { name: "Important" }).waitFor();
+  const [create] = await calls(page, "filter_create");
+  assert(create.args.filter.min_priority === 3, "priority");
+  assert(JSON.stringify(create.args.filter.tags) === '["home","work"]', `tags: ${create.args.filter.tags}`);
+  assert(await page.getByText("Answer email").isVisible(), "matching task shown");
+  assert(!(await page.getByText("Water plants").isVisible()), "other task hidden");
+  assert(!(await page.getByLabel("Add a task").isVisible()), "no quick-add in a filter");
+
+  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Name").fill("Urgent");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("heading", { name: "Urgent" }).waitFor();
+  assert(await page.getByRole("button", { name: "Urgent" }).isVisible(), "sidebar renamed");
+
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByText('Deleted the filter "Urgent". Its tasks are kept.').waitFor();
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Several tasks can be chosen and changed at once", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "All tasks" }).click();
+  await page.getByRole("button", { name: "Choose…" }).click();
+  await page.getByText("0 tasks chosen").waitFor();
+  assert(!(await page.getByLabel("Add a task").isVisible()), "no quick-add while choosing");
+  await page.getByRole("button", { name: "Water plants" }).click();
+  await page.getByLabel("Select Answer email").check();
+  await page.getByText("2 tasks chosen").waitFor();
+  await page.getByRole("button", { name: "Change…" }).click();
+  await page.getByRole("heading", { name: "Change 2 tasks" }).waitFor();
+  const dlg = page.locator("dialog[open]");
+  await dlg.locator("select[name=priority]").selectOption({ label: "High" });
+  await dlg.locator("select[name=due_mode]").selectOption("clear");
+  await dlg.getByLabel("Add tags").fill("#Home");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "tasks_bulk_update"));
+  const [upd] = await calls(page, "tasks_bulk_update");
+  assert(upd.args.ids.length === 2, "two tasks");
+  assert(JSON.stringify(upd.args.change) === '{"due":null,"priority":3,"add_tags":["Home"]}', JSON.stringify(upd.args.change));
+  // Choosing ends after a change; delete one with undo.
+  await page.getByRole("button", { name: "Choose…" }).click();
+  await page.getByRole("button", { name: "Choose all" }).click();
+  await page.getByText("2 tasks chosen").waitFor();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Deleted 2 tasks.").waitFor();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "tasks_bulk_restore"));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A task can be saved as a template and added again", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Templates" }).click();
+  await page.getByText("No templates yet.", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Water plants" }).click();
+  await page.getByRole("button", { name: "Make template" }).click();
+  await page.getByRole("heading", { name: "Make a template" }).waitFor();
+  await page.getByLabel("Template name").fill("Plants");
+  await page.getByRole("button", { name: "Save template" }).click();
+  await page.getByText('Saved the template "Plants".').waitFor();
+  const [made] = await calls(page, "template_from_task");
+  assert(made.args.taskId === "t1" && made.args.name === "Plants", JSON.stringify(made.args));
+  assert(!(await calls(page, "task_update")).length, "saving a template doesn't change the task");
+
+  await page.getByRole("button", { name: "Templates" }).click();
+  await page.getByText("Water plants + 1 subtask", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByText('Added "Water plants".').waitFor();
+  const [use] = await calls(page, "template_use");
+  assert(use.args.id === "tpl1" && use.args.listId === null, JSON.stringify(use.args));
+
+  await page.getByRole("button", { name: "Templates" }).click();
+  await page.getByRole("button", { name: "Delete the template Plants" }).click();
+  await page.getByText('Deleted the template "Plants".').waitFor();
+  assert(await page.locator(".template-row").count() === 0, "row removed");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+async function openStandup(page) {
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  await page.locator(".cal-item", { hasText: "Standup" }).first().click();
+  await page.getByRole("heading", { name: "Edit event" }).waitFor();
+}
+
+test("Changing one occurrence of a repeating event leaves the rest", async () => {
+  const { page } = await open();
+  await openStandup(page);
+  await page.getByLabel("Start time").fill("10:00");
+  await page.getByLabel("End time").fill("10:30");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("heading", { name: "Change which events?" }).waitFor();
+  await page.getByRole("button", { name: "Save" }).click();
+  const [c] = await calls(page, "event_edit_occurrence");
+  assert(c, "event_edit_occurrence was not called");
+  const today = await page.evaluate(() => { const d = new Date(); const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; });
+  assert(c.args.seriesId === "e1" && c.args.start === `${today}T09:00`, JSON.stringify(c.args));
+  assert(c.args.input.start === `${today}T10:00` && c.args.input.rrule === null, JSON.stringify(c.args.input));
+  assert((await calls(page, "event_update")).length === 0, "the series must not change");
+});
+
+test("Changing every event in a series moves its start, not its first day", async () => {
+  const { page } = await open();
+  await openStandup(page);
+  await page.getByLabel("Start time").fill("10:00");
+  await page.getByLabel("End time").fill("11:00");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByLabel("Every event in the series").check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_update"));
+  const [c] = await calls(page, "event_update");
+  const weekAgo = await page.evaluate(() => { const d = new Date(Date.now() - 7 * 86400000); const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; });
+  assert(c.args.input.start === `${weekAgo}T10:00` && c.args.input.end === `${weekAgo}T11:00`, JSON.stringify(c.args.input));
+  assert(c.args.input.rrule === "FREQ=WEEKLY", "still repeats");
+});
+
+test("Deleting one occurrence can be undone", async () => {
+  const { page } = await open();
+  await openStandup(page);
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("heading", { name: 'Delete "Standup"?' }).waitFor();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_cancel_occurrence"));
+  assert((await calls(page, "event_delete")).length === 0, "the series must not be deleted");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_undo_cancel_occurrence"));
+  const [u] = await calls(page, "event_undo_cancel_occurrence");
+  assert(u.args.cancelled.created === true, JSON.stringify(u.args));
+});
+
+test("An event can keep its own time zone", async () => {
+  const { page } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("Title").fill("Call with NYC");
+  await page.getByLabel("Time zone").fill("Mars/Base");
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByText("isn't a time zone tend knows").waitFor();
+  assert((await calls(page, "event_create")).length === 0, "a bad zone must not be saved");
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("Title").fill("Call with NYC");
+  await page.getByLabel("Time zone").fill("America/New_York");
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "event_create"));
+  const [c] = await calls(page, "event_create");
+  assert(c.args.input.tz === "America/New_York", JSON.stringify(c.args.input));
+  // All-day events have no zone, and the field hides.
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("All day").check();
+  assert(!(await page.getByLabel("Time zone").isVisible()), "time zone field should hide for all-day events");
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
-    const { page, errors } = await open([], { colorScheme: scheme, viewport: { width: 1200, height: 760 } });
+    // No motion: a dialog checked while it fades in would fail on contrast.
+    const { page, errors } = await open([], { colorScheme: scheme, reducedMotion: "reduce", viewport: { width: 1200, height: 760 } });
     const problems = [];
     const check = async (where, sel) => problems.push(...(await axeProblems(page, sel)).map((p) => `${where}: ${p}`));
     await check("today");
+    await page.getByRole("button", { name: "All tasks" }).click();
+    await page.getByLabel("Sort by").waitFor();
+    await check("all tasks");
+    await page.getByRole("button", { name: "Choose…" }).click();
+    await page.getByLabel("Select Water plants").check();
+    await check("choosing tasks");
+    await page.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "Calendar" }).click();
     await page.getByRole("button", { name: "Month" }).waitFor();
     await check("month");
     await page.getByRole("button", { name: "Week" }).click();
     await check("week");
+    await page.getByRole("button", { name: "Agenda" }).click();
+    await page.locator(".agenda").waitFor();
+    await check("agenda");
     await page.getByRole("button", { name: "Profile settings" }).click();
     await page.getByRole("heading", { name: "Profile settings" }).waitFor();
     await check("profile settings", "dialog[open]");
@@ -252,6 +577,9 @@ test("On a phone every control is big enough to tap", async () => {
   problems.push(...await small("menu"));
   await page.getByRole("button", { name: "Calendar" }).click();
   problems.push(...await small("calendar"));
+  await page.getByRole("button", { name: "Agenda" }).click();
+  await page.locator(".agenda").waitFor();
+  problems.push(...await small("agenda"));
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Profile settings" }).click();
   await page.getByRole("heading", { name: "Profile settings" }).waitFor();
