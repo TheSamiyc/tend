@@ -464,6 +464,13 @@ export const api = {
   syncPickFolder: () => invoke<{ uri: string; name: string }>("sync_pick_folder"),
 
   settingsGet: () => invoke<Settings>("settings_get"),
+  appearanceGet: () => invoke<string>("appearance_get"),
+  appearanceSet: (text: string) => invoke<void>("appearance_set", { text }),
+  themesList: () => invoke<{ id: string; text: string }[]>("themes_list"),
+  themeWrite: (id: string, text: string) => invoke<void>("theme_write", { id, text }),
+  themeDelete: (id: string) => invoke<void>("theme_delete", { id }),
+  themesOpenFolder: () => invoke<void>("themes_open_folder"),
+  themeExport: (path: string | null, name: string, text: string) => invoke<boolean>("theme_export", { path, name, text }),
   settingsSet: (settings: Settings) => invoke<Settings>("settings_set", { settings }),
   notificationTest: () => invoke<void>("notification_test"),
   reminderDefaults: () => invoke<ReminderSettings>("reminder_defaults"),

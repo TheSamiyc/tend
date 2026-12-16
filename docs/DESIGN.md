@@ -1,22 +1,36 @@
 # Design system
 
-tend should look calm and plain and get out of the way. It should work the same
-with a mouse on Windows and with a thumb on Android. Everything lives in
+tend should look calm and plain and get out of the way, and let people make it
+their own. It should work the same with a mouse on Windows and with a thumb on
+Android. Everything lives in
 [`src/styles.css`](../src/styles.css) (tokens, then components, then views),
-[`src/theme.ts`](../src/theme.ts) (accent colors) and
+[`src/theme-file.ts`](../src/theme-file.ts) (themes: their format, checks and
+the CSS variables they set), [`src/appearance.ts`](../src/appearance.ts) (the
+look in use), [`src/theme.ts`](../src/theme.ts) (accent colors) and
 [`src/icons.ts`](../src/icons.ts) (icons). There is no CSS framework and no
 icon font.
+
+**Minimal by default, changeable everywhere.** The default look is the Minimal
+theme. People change fonts, text size, colors, roundness, spacing and layout on
+the Appearance page or in a theme file ([THEMES.md](THEMES.md)). So a new rule
+must take every size from the tokens below: a hard-coded `14px` won't follow
+the person's text size, and a hard-coded `12px` gap won't follow their
+spacing.
 
 ## Rules
 
 - **Use the tokens.** A new rule takes its colors, spacing, sizes and timing
   from the variables below. Raw values are only for one-off geometry, such as
-  the calendar's hour height.
+  the calendar's hour height, and hairlines (1px borders).
+- **Every look must keep these rules.** Themes and the person's own colors go
+  through the same checks: text is moved until it reads (see THEMES.md), and
+  controls keep their minimum size at any density or text size.
 - **Text reads at WCAG AA.** Body text and muted text have a contrast of at
   least 4.5:1 with the background and the panel, in light and dark mode.
   Field borders are at least 3:1. The UI tests check this with axe-core.
-- **Controls are big enough to hit.** On a desktop a control is 32px tall. On
-  a touch screen (or under 720px wide) it is 44px. The one exception is the
+- **Controls are big enough to hit.** On a desktop a control is at least 32px
+  tall. On a touch screen (or under 720px wide) it is at least 44px. Larger
+  text and Roomy spacing make them taller, never shorter. The one exception is the
   dense calendar cells, whose buttons are at least 24px (WCAG 2.5.8). The UI
   tests measure this on a phone-sized screen.
 - **Focus is always visible** from the keyboard, as a 2px ring in the accent
@@ -58,16 +72,32 @@ Drawn from those, never set by a theme:
 `theme.ts` runs again on every render, and whenever light or dark mode or the
 theme changes, because its result depends on the background.
 
+The light and dark values of the public colors, and of `--series-*`,
+`--priority-1..2`, `--scrim` and the shadows, are set by the theme in use
+(`src/theme-file.ts` writes them into a `<style id="tend-theme">`). The values
+in `styles.css` are only what shows before tend has started. Light or dark is
+on `<html data-mode>`, chosen by the person (Light, Dark or Same as system).
+
 ### Spacing, type and shape
 
-- Spacing on a 4px grid: `--space-1` 4px, `-2` 8, `-3` 12, `-4` 16, `-5` 20,
-  `-6` 24, `-8` 32.
-- Type: `--text-xs` 12px (meta, labels), `-sm` 13 (hints), `-base` 14 (body),
-  `-lg` 16 (quick add), `-xl` 18 (dialog titles), `-2xl` 22 (view titles).
-  Fonts are `--font` (the system UI font) and `--mono`.
-- Radius: `--radius` 8px for cards and boxes, `--radius-sm` for controls,
-  `--radius-lg` for dialogs.
-- Sizes: `--control` (32px, or 44px on touch) and `--icon` (18px, or 20px).
+These are the values at the default size and spacing. Use the variable, never
+the number: each one moves with the person's settings.
+
+- Spacing on a 4px grid, times `--density` (0.75 Compact, 1 Comfortable,
+  1.25 Roomy): `--space-1` 4px, `-2` 8, `-3` 12, `-4` 16, `-5` 20, `-6` 24,
+  `-8` 32.
+- Type, all drawn from `--font-size` (14px, set by the theme from 12 to 22):
+  `--text-2xs` 11px (calendar hours), `--text-xs` 12 (meta, labels), `-sm` 13
+  (hints), `-base` 14 (body), `-lg` 16 (quick add, section titles), `-xl` 18
+  (dialog titles), `-2xl` 22 (view titles), `--text-display` 48 (the focus
+  clock). Fonts are `--font` (from the theme; the system UI font by default)
+  and `--mono`.
+- Radius: `--radius` (8px, from the theme, 0 to 20) for cards and boxes,
+  `--radius-sm` for controls, `--radius-lg` for dialogs.
+- Sizes: `--control` is the larger of `--control-min` (32px, or 44px on touch)
+  and `--control-size` (32px at 14px text, more with larger text or Roomy).
+  `--icon` is 18px (20px on touch) and grows with the text. `--sidebar-width`
+  is 240px.
 - Motion: `--duration` 160ms and `--ease`.
 
 ## Components
@@ -81,6 +111,10 @@ theme changes, because its result depends on the background.
 | `.icon` | A square button holding an icon. It always needs an `aria-label`. |
 | `button.square` | A square `.ghost`, used for the arrows. |
 | `.segmented` | A choice between a few views (Day, Week, Month). |
+| `choiceGroup()` (`.choice`) | A setting with a few options, drawn like `.segmented` but made of radio buttons (arrow keys move, screen readers say "1 of 3"). In `src/dom.ts`. |
+| `rangeField()` | A labeled slider with its value beside it. In `src/dom.ts`. |
+| `.settings-section` | A titled group on a settings page such as Appearance. |
+| `.notice` | An inline message that needs attention (a file that couldn't be read, colors that were adjusted). |
 | `.field` | A label above an input. `.row` lays several out side by side. |
 | `.check`, `.radio` | A label beside a checkbox or radio button. |
 | `.hint`, `.chip`, `.empty` | Help text, item metadata, and empty states. |
@@ -95,9 +129,12 @@ Icons come from `icon(name)` in `src/icons.ts`. They are line drawings on a
 
 `npm run test:ui` runs these checks:
 
-- axe-core on Today, the month and week views and profile settings, in light
-  and dark mode.
+- axe-core on every main view and the Appearance page, in light and dark mode,
+  and the Appearance page under each built-in theme.
+- The theme checks: bad files refused, bad parts left out, unreadable colors
+  fixed, and the built-in themes needing no fixes.
 - Accent contrast for eight profile colors, from white to black.
 - Tap target sizes on a 390px phone.
 
-Look at both color schemes and a phone width before you ship a visual change.
+Look at both color schemes, a phone width, a large text size (20px) and Roomy
+spacing before you ship a visual change.

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TheSamiyc/tend/main/docs/theme.schema.json",
+  "title": "tend theme",
+  "description": "A theme for tend. See docs/THEMES.md. tend also checks themes itself and fixes or leaves out what it can't use.",
+  "type": "object",
+  "required": ["tend_theme"],
+  "additionalProperties": false,
+  "$defs": {
+    "color": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$" },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg": { "$ref": "#/$defs/color", "description": "The page background." },
+        "panel": { "$ref": "#/$defs/color", "description": "The sidebar and quiet areas." },
+        "line": { "$ref": "#/$defs/color", "description": "Dividers." },
+        "text": { "$ref": "#/$defs/color", "description": "Main text. At least 4.5:1 with bg and panel." },
+        "muted": { "$ref": "#/$defs/color", "description": "Secondary text. At least 4.5:1 with bg and panel." },
+        "danger": { "$ref": "#/$defs/color", "description": "Warnings and delete buttons. At least 4.5:1 with bg and panel." }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "tend_theme": { "type": "integer", "minimum": 1, "description": "The format version. This tend writes 1." },
+    "name": { "type": "string", "maxLength": 60 },
+    "author": { "type": "string", "maxLength": 80 },
+    "description": { "type": "string", "maxLength": 300 },
+    "mode": { "enum": ["light", "dark", "system"] },
+    "colors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "light": { "$ref": "#/$defs/palette" }, "dark": { "$ref": "#/$defs/palette" } }
+    },
+    "accent": { "oneOf": [{ "$ref": "#/$defs/color" }, { "type": "null" }], "description": "null uses each profile's own color." },
+    "font": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "type": "string",
+          "description": "system, legible, serif, rounded, mono, or an installed font's name.",
+          "pattern": "^[\\p{L}\\p{N} ._'-]{1,60}$"
+        },
+        "size": { "type": "integer", "minimum": 12, "maximum": 22, "description": "Body text in pixels." }
+      }
+    },
+    "shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "radius": { "type": "integer", "minimum": 0, "maximum": 20 } }
+    },
+    "density": { "enum": ["compact", "comfortable", "roomy"] },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sidebar": { "enum": ["left", "right"] },
+        "start": { "enum": ["today", "upcoming", "all", "calendar", "habits", "goals", "notes", "time", "insights", "assistant"] }
+      }
+    }
+  }
+}

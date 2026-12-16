@@ -4,6 +4,11 @@ Each version's section is what its release says and what the update prompt
 shows. Write the next version's section before running the Release workflow;
 the workflow refuses a version that has no section here.
 
+## Unreleased
+
+- **Appearance.** A new page in Settings to change how tend looks, with every change showing at once: light, dark or the same as your system; the font and text size; one accent color everywhere or each profile's own; the theme's colors; roundness; Compact, Comfortable or Roomy spacing; the sidebar on the left or right; and the page tend opens to. Undo steps back through your changes, and Reset goes back to the default look without touching anything else.
+- **Themes.** Four built-in themes (Minimal, Paper, Slate and High contrast), and your own: save the look you made as a theme file, import one, or export it to share. Theme files are plain JSON you can edit by hand (see docs/THEMES.md). tend checks every theme and quietly fixes colors that would be hard to read, and says what it changed.
+
 ## 0.3.1
 
 - **More AI services for the assistant.** Besides Claude, connect ChatGPT (OpenAI), any model on OpenRouter, or your own OpenAI-compatible server such as Ollama or LM Studio. Save as many connections as you like and switch between them in one tap from the chat, without typing a key again. Each key stays in Windows Credential Manager or the Android Keystore on that device. Your Claude key from 0.3 carries over.

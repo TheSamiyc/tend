@@ -7,6 +7,7 @@ mod ai;
 mod android_alarms;
 #[cfg(target_os = "android")]
 mod android_sync;
+mod appearance;
 mod keys;
 mod reminders;
 mod settings;
@@ -712,6 +713,80 @@ fn settings_set(app: tauri::AppHandle, state: State<AppState>, settings: Setting
     Ok(settings)
 }
 
+// ---- appearance ----
+
+#[tauri::command]
+fn appearance_get(state: State<AppState>) -> String {
+    appearance::load(&state.data_dir)
+}
+
+#[tauri::command]
+fn appearance_set(state: State<AppState>, text: String) -> Result<(), String> {
+    appearance::save(&state.data_dir, &text)
+}
+
+#[tauri::command]
+fn themes_list(state: State<AppState>) -> Vec<appearance::ThemeFile> {
+    appearance::list(&state.data_dir)
+}
+
+#[tauri::command]
+fn theme_write(state: State<AppState>, id: String, text: String) -> Result<(), String> {
+    appearance::write(&state.data_dir, &id, &text)
+}
+
+#[tauri::command]
+fn theme_delete(state: State<AppState>, id: String) -> Result<(), String> {
+    appearance::delete(&state.data_dir, &id)
+}
+
+/// Open the themes folder in the file manager (desktop only).
+#[tauri::command]
+fn themes_open_folder(app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
+    let folder = appearance::themes_dir(&state.data_dir);
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("Phones have no themes folder to open.".into())
+    }
+}
+
+/// Save a theme somewhere the person chose: on the desktop `path` from the
+/// save dialog, on Android the system's save screen, suggesting `name`.
+/// False when the person cancelled.
+#[tauri::command]
+async fn theme_export(app: tauri::AppHandle, path: Option<String>, name: String, text: String) -> Result<bool, String> {
+    if text.len() > appearance::MAX_BYTES {
+        return Err("That theme is too big to save.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "android")]
+        {
+            let _ = path;
+            android_sync::save_file(&app, &name, "application/json", &text)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (app, name);
+            let Some(path) = path else { return Ok(false) };
+            let mut path = PathBuf::from(path);
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                path.as_mut_os_string().push(".json");
+            }
+            std::fs::write(&path, text).map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ---- reminders ----
 
 /// The open profile's reminder settings.
@@ -970,6 +1045,13 @@ pub fn run() {
             sync_now,
             settings_get,
             settings_set,
+            appearance_get,
+            appearance_set,
+            themes_list,
+            theme_write,
+            theme_delete,
+            themes_open_folder,
+            theme_export,
             notification_test,
             reminder_defaults,
             habit_statuses,

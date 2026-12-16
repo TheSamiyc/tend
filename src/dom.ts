@@ -215,3 +215,52 @@ export function formatDuration(minutes: number): string {
   const m = minutes % 60;
   return [h ? `${h}h` : "", m ? `${m}m` : ""].filter(Boolean).join(" ") || "0m";
 }
+
+// ---- settings controls ----
+
+let controlSeq = 0;
+/** A unique id for a control, so a label or description can point at it. */
+export const uid = (prefix = "c") => `${prefix}-${++controlSeq}`;
+
+/**
+ * A choice between a few options, shown as a row of joined buttons. It is a
+ * group of radio buttons, so arrow keys move between options and screen
+ * readers announce "1 of 3".
+ */
+export function choiceGroup<T extends string>(
+  legend: string, name: string, options: [T, string][], value: T, onChange: (v: T) => void,
+): HTMLFieldSetElement {
+  return h("fieldset", { class: "field choice" },
+    h("legend", {}, legend),
+    h("div", { class: "choice-options" }, ...options.map(([v, label]) =>
+      h("label", { class: "choice-option" },
+        h("input", { type: "radio", name, value: v, checked: v === value,
+          onchange: (e: Event) => { if ((e.target as HTMLInputElement).checked) onChange(v); } }),
+        h("span", {}, label)))));
+}
+
+/**
+ * A slider with its value shown beside it. `onInput` runs while it moves;
+ * `onDone` once it is let go (or a key changed it).
+ */
+export function rangeField(
+  label: string, opts: { min: number; max: number; step?: number; value: number; unit?: string; name?: string },
+  onInput: (v: number) => void, onDone?: () => void,
+): HTMLElement {
+  const id = uid("range");
+  const out = h("output", { for: id, class: "range-value" }, `${opts.value}${opts.unit ?? ""}`);
+  const input = h("input", {
+    type: "range", id, name: opts.name ?? id, min: opts.min, max: opts.max, step: opts.step ?? 1, value: String(opts.value),
+    "aria-valuetext": `${opts.value}${opts.unit ? ` ${opts.unit.trim()}` : ""}`,
+  });
+  input.addEventListener("input", () => {
+    const v = Number(input.value);
+    out.textContent = `${v}${opts.unit ?? ""}`;
+    input.setAttribute("aria-valuetext", `${v}${opts.unit ? ` ${opts.unit.trim()}` : ""}`);
+    onInput(v);
+  });
+  input.addEventListener("change", () => onDone?.());
+  return h("div", { class: "field range-field" },
+    h("label", { for: id }, label),
+    h("div", { class: "range-row" }, input, out));
+}
