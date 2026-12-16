@@ -7,6 +7,10 @@
 
 use serde::Serialize;
 
+/// Shown when the release info isn't there: GitHub answers 404 until the
+/// first release is published.
+const NO_RELEASE: &str = "No release has been published yet, so there's nothing to update to.";
+
 #[derive(Serialize)]
 pub struct UpdateInfo {
     pub version: String,
@@ -20,8 +24,17 @@ mod imp {
     use tauri::AppHandle;
     use tauri_plugin_updater::UpdaterExt;
 
+    /// The updater's error, in words a person can act on.
+    fn explain(e: tauri_plugin_updater::Error) -> String {
+        match e {
+            // Every endpoint answered, but not with a release (a 404).
+            tauri_plugin_updater::Error::ReleaseNotFound => super::NO_RELEASE.into(),
+            e => e.to_string(),
+        }
+    }
+
     pub async fn check(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-        let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+        let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(explain)?;
         Ok(update.map(|u| UpdateInfo {
             version: u.version.clone(),
             current: u.current_version.clone(),
@@ -30,7 +43,7 @@ mod imp {
     }
 
     pub async fn install(app: AppHandle) -> Result<(), String> {
-        let Some(update) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? else {
+        let Some(update) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(explain)? else {
             return Err("tend is already up to date".into());
         };
         update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
@@ -65,7 +78,10 @@ mod imp {
             let body = agent
                 .get(LATEST)
                 .call()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| match e {
+                    ureq::Error::StatusCode(404) => super::NO_RELEASE.to_string(),
+                    e => e.to_string(),
+                })?
                 .body_mut()
                 .read_to_string()
                 .map_err(|e| e.to_string())?;
