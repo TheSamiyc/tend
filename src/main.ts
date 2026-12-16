@@ -7,12 +7,14 @@ import { manageAddons } from "./addon-settings";
 import { renderTasks, TaskFilter } from "./tasks";
 import { filterDialog } from "./filters";
 import { renderCalendar } from "./calendar";
+import { renderHabits } from "./habits";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { applyAccent, DEFAULT_COLOR } from "./theme";
 import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDialog } from "./reminders";
 
-export type View = { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "addon"; id: string };
+export type View =
+  | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "addon"; id: string };
 
 const state: {
   profiles: ProfilesView | null; lists: List[]; tags: string[]; filters: SavedFilter[]; view: View; navOpen: boolean;
@@ -297,6 +299,7 @@ function sidebar(): HTMLElement {
       nav("Upcoming", isTasks("upcoming"), () => go({ kind: "tasks", filter: { kind: "upcoming" } })),
       nav("All tasks", isTasks("all"), () => go({ kind: "tasks", filter: { kind: "all" } })),
       nav("Calendar", v.kind === "calendar", () => go({ kind: "calendar" })),
+      nav("Habits", v.kind === "habits", () => go({ kind: "habits" })),
       nav("Reminders", false, () => {
         // On a phone, the menu closes behind it.
         state.navOpen = false;
@@ -356,6 +359,7 @@ async function render() {
   const v = state.view;
   showAddon(v.kind === "addon" ? v.id : null);
   if (v.kind === "calendar") await renderCalendar(main);
+  else if (v.kind === "habits") await renderHabits(main);
   else if (v.kind === "tasks") await renderTasks(main, v.filter);
 }
 

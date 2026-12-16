@@ -600,6 +600,131 @@ test("Checking for updates says plainly when nothing is published", async () => 
   await page.getByText("Couldn't check for updates: http status: 500").waitFor();
 });
 
+const openHabits = async (opts) => {
+  const r = await open([], opts);
+  await r.page.getByRole("button", { name: "Habits" }).click();
+  await r.page.getByRole("heading", { name: "Habits" }).waitFor();
+  return r;
+};
+
+test("Habits show today's progress, streaks and the last week", async () => {
+  const { page, errors } = await openHabits();
+  const water = page.locator(".habit", { hasText: "Drink water" });
+  const text = await water.innerText();
+  for (const want of ["Every day", "3 of 8 glasses", "60% in 30 days"]) assert(text.includes(want), `missing "${want}" in ${text}`);
+  assert((await water.locator(".habit-day").count()) === 7, "seven days");
+  assert((await water.locator(".habit-day.done").count()) === 2, "yesterday and the day before are done");
+  assert((await water.locator(".habit-day.today.partial").count()) === 1, "today is part done");
+  // The archived habit stays out of the list.
+  assert(!(await page.getByText("Old habit").isVisible()), "archived habits are hidden");
+  await page.getByRole("button", { name: "More Drink water" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "habit_log"));
+  let [c] = await calls(page, "habit_log");
+  assert(c.args.id === "h1" && c.args.value === 4, JSON.stringify(c.args));
+  await water.getByText("4 of 8 glasses").waitFor();
+  await page.getByRole("button", { name: "Less Drink water" }).click();
+  await water.getByText("3 of 8 glasses").waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A check habit is ticked from its row or from a past day", async () => {
+  const { page, errors } = await openHabits();
+  const stretch = page.locator(".habit", { hasText: "Stretch" });
+  // Pick a day the mock schedules (a weekday) among the last six.
+  const cell = stretch.locator(".habit-day.missed").first();
+  const label = await cell.getAttribute("aria-label");
+  await cell.click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "habit_log"));
+  const [c] = await calls(page, "habit_log");
+  assert(c.args.id === "h2" && c.args.value === 1, JSON.stringify(c.args));
+  await page.getByRole("button", { name: label.replace("missed", "done") }).waitFor();
+  // Clicking it again takes it back.
+  await page.getByRole("button", { name: label.replace("missed", "done") }).click();
+  await page.getByRole("button", { name: label }).waitFor();
+  assert((await calls(page, "habit_log"))[1].args.value === null, "cleared");
+  await page.getByLabel("Done today: Stretch").check();
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "habit_log").length === 3);
+  const ticked = (await calls(page, "habit_log"))[2].args;
+  assert(ticked.id === "h2" && ticked.value === 1 && /^\d{4}-\d\d-\d\d$/.test(ticked.date), JSON.stringify(ticked));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A habit count for a past day is typed in", async () => {
+  const { page } = await openHabits();
+  const water = page.locator(".habit", { hasText: "Drink water" });
+  await water.locator(".habit-day.done").first().click();
+  const d = page.locator("dialog[open]");
+  await d.getByLabel("How many glasses").fill("6");
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "habit_log"));
+  const [c] = await calls(page, "habit_log");
+  assert(c.args.value === 6, JSON.stringify(c.args));
+});
+
+test("A new habit can be added with a goal and some days of the week", async () => {
+  const { page, errors } = await openHabits();
+  await page.getByRole("button", { name: "New habit" }).click();
+  const d = page.locator("dialog[open]");
+  await d.getByLabel("Name").fill("Read");
+  await d.getByLabel("Kind").selectOption("duration");
+  assert(!(await d.getByLabel("Unit").isVisible()), "no unit for time");
+  await d.getByLabel("Goal for the day").fill("30m");
+  await d.getByLabel("Schedule").selectOption("days");
+  for (const day of ["Tue", "Thu", "Fri"]) await d.getByLabel(day).uncheck();
+  await d.getByLabel("Remind me at (optional)").fill("20:30");
+  await d.getByRole("button", { name: "Add" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "habit_create"));
+  const [c] = await calls(page, "habit_create");
+  const i = c.args.input;
+  assert(i.name === "Read" && i.kind === "duration" && i.target === 30 && i.rrule === "FREQ=WEEKLY;BYDAY=MO,WE" && i.remind_at === "20:30", JSON.stringify(i));
+  await page.locator(".habit", { hasText: "Read" }).waitFor();
+  // A schedule with no days is refused before it's sent.
+  await page.getByRole("button", { name: "New habit" }).click();
+  await d.getByLabel("Name").fill("Nothing");
+  await d.getByLabel("Schedule").selectOption("days");
+  for (const day of ["Mon", "Tue", "Wed", "Thu", "Fri"]) await d.getByLabel(day).uncheck();
+  await d.getByRole("button", { name: "Add" }).click();
+  await page.getByText("Choose at least one day").waitFor();
+  assert((await calls(page, "habit_create")).length === 1, "not sent");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A habit can be changed, archived and deleted with undo", async () => {
+  const { page, errors } = await openHabits();
+  await page.locator(".habit-body", { hasText: "Stretch" }).click();
+  const d = page.locator("dialog[open]");
+  await d.getByText("A new schedule counts from today").waitFor();
+  assert(await d.getByLabel("Wed").isChecked(), "weekdays are ticked");
+  await d.getByLabel("Schedule").selectOption("every");
+  await d.getByLabel("Every how many days").fill("3");
+  await d.getByLabel("Archived (hidden, history kept)").check();
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "habit_update"));
+  const [c] = await calls(page, "habit_update");
+  assert(c.args.id === "h2" && c.args.input.rrule === "FREQ=DAILY;INTERVAL=3" && c.args.input.archived, JSON.stringify(c.args));
+  await page.locator(".habit", { hasText: "Stretch" }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Archived…" }).click();
+  await d.getByText("Every 3 days").waitFor();
+  await d.getByText("Old habit").waitFor();
+  await d.getByRole("button", { name: "Close" }).click();
+  await page.locator(".habit-body", { hasText: "Drink water" }).click();
+  await d.getByRole("button", { name: "Delete" }).click();
+  await page.getByText('Deleted "Drink water".').waitFor();
+  assert((await calls(page, "habit_delete"))[0].args.id === "h1", "deleted");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "habit_restore"));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("With no habits the view says how to start", async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => { window.__noHabits = true; });
+  await page.addInitScript(mock);
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByRole("button", { name: "Habits" }).click();
+  await page.getByText("No habits yet").waitFor();
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
@@ -622,6 +747,13 @@ for (const scheme of ["light", "dark"]) {
     await page.getByRole("button", { name: "Agenda" }).click();
     await page.locator(".agenda").waitFor();
     await check("agenda");
+    await page.getByRole("button", { name: "Habits" }).click();
+    await page.locator(".habit").first().waitFor();
+    await check("habits");
+    await page.getByRole("button", { name: "New habit" }).click();
+    await page.getByLabel("Schedule").selectOption("days");
+    await check("new habit", "dialog[open]");
+    await page.getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Profile settings" }).click();
     await page.getByRole("heading", { name: "Profile settings" }).waitFor();
     await check("profile settings", "dialog[open]");
@@ -664,7 +796,7 @@ test("On a phone every control is big enough to tap", async () => {
   const { page } = await open([], { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
   const small = async (where) => (await page.evaluate(() => {
     const out = [];
-    for (const el of document.querySelectorAll("button, select, input:not([type=checkbox]):not([type=radio]), .task-main, .check")) {
+    for (const el of document.querySelectorAll("button, select, input:not([type=checkbox]):not([type=radio]), .task-main, .check, .day-toggle")) {
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height || el.closest("[hidden]")) continue;
       if (getComputedStyle(el).visibility === "hidden") continue;
@@ -686,6 +818,14 @@ test("On a phone every control is big enough to tap", async () => {
   await page.getByRole("button", { name: "Agenda" }).click();
   await page.locator(".agenda").waitFor();
   problems.push(...await small("agenda"));
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Habits" }).click();
+  await page.locator(".habit").first().waitFor();
+  problems.push(...await small("habits"));
+  await page.getByRole("button", { name: "New habit" }).click();
+  await page.getByLabel("Schedule").selectOption("days");
+  problems.push(...await small("new habit"));
+  await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: /^Reminders/ }).click();
   await page.locator(".reminder-row").first().waitFor();

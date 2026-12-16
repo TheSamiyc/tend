@@ -234,6 +234,65 @@ impl Server {
                 let lists = st.lists().map_err(s)?;
                 Ok(json!(tasks.iter().map(|t| task_json(t, &lists)).collect::<Vec<_>>()))
             }
+            "list_habits" => {
+                let (_, st) = self.profile(args)?;
+                Ok(json!(st
+                    .habit_statuses()
+                    .map_err(s)?
+                    .iter()
+                    .map(|h| json!({
+                        "id": h.habit.id,
+                        "name": h.habit.name,
+                        "kind": h.habit.kind,
+                        "goal": h.habit.target,
+                        "unit": h.habit.unit,
+                        "repeat": h.habit.rrule,
+                        "due_today": h.today.scheduled,
+                        "today": h.today.value,
+                        "done_today": h.today.done,
+                        "streak": h.streak,
+                        "best_streak": h.best_streak,
+                        "rate_30_days": h.rate_30,
+                    }))
+                    .collect::<Vec<_>>()))
+            }
+            "log_habit" => {
+                let (_, st) = self.profile(args)?;
+                let want = req(args, "habit")?;
+                let all = st.habits(true).map_err(s)?;
+                let h = all
+                    .iter()
+                    .find(|h| h.id == want || h.name.eq_ignore_ascii_case(want.trim()))
+                    .ok_or_else(|| format!("no habit named {want}"))?;
+                let date = str_arg(args, "date")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+                let value = match args.get("value") {
+                    None => Some(h.target),
+                    Some(Value::Null) => None,
+                    Some(v) => Some(v.as_f64().ok_or_else(|| format!("bad value: {v}"))?),
+                };
+                Ok(serde_json::to_value(st.log_habit(&h.id, &date, value).map_err(s)?).map_err(s)?)
+            }
+            "create_habit" => {
+                let (_, st) = self.profile(args)?;
+                let kind = match str_arg(args, "kind") {
+                    Some(k) => serde_json::from_value(json!(k)).map_err(|_| format!("unknown kind: {k}"))?,
+                    None => tend_core::HabitKind::Check,
+                };
+                let h = st
+                    .create_habit(tend_core::HabitInput {
+                        name: req(args, "name")?.to_string(),
+                        kind,
+                        target: args.get("goal").and_then(Value::as_f64),
+                        unit: str_arg(args, "unit").unwrap_or("").to_string(),
+                        remind_at: str_arg(args, "remind_at").map(str::to_string),
+                        rrule: str_arg(args, "repeat").map(str::to_string),
+                        ..Default::default()
+                    })
+                    .map_err(s)?;
+                Ok(serde_json::to_value(h).map_err(s)?)
+            }
             "list_templates" => {
                 let (_, st) = self.profile(args)?;
                 Ok(json!(st
@@ -604,6 +663,44 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool("create_task", "Create task", "Add a task.", create_task, &["title"], false, false),
         tool(
+            "list_habits",
+            "List habits",
+            "Habits with today's progress, current and best streak, and how often they were met in the last 30 days.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "log_habit",
+            "Log a habit",
+            "Record a habit for a day. Without a value it is marked done (its goal); null clears the day.",
+            json!({
+                "habit": { "type": "string", "description": "Habit name or id." },
+                "date": { "type": "string", "description": "YYYY-MM-DD. Defaults to today." },
+                "value": { "type": ["number", "null"], "description": "For count habits the number, for duration habits minutes, for checks 1 or 0." },
+            }),
+            &["habit"],
+            false,
+            false,
+        ),
+        tool(
+            "create_habit",
+            "Create habit",
+            "Add a habit to track.",
+            json!({
+                "name": { "type": "string" },
+                "kind": { "type": "string", "enum": ["check", "count", "duration"], "description": "Done or not, a number, or minutes. Default check." },
+                "goal": { "type": "number", "description": "The day's goal for count (e.g. 8) or duration (minutes) habits." },
+                "unit": { "type": "string", "description": "What a count habit counts, e.g. glasses." },
+                "repeat": { "type": "string", "description": "Which days, as an RRULE: FREQ=DAILY (default), FREQ=WEEKLY;BYDAY=MO,WE,FR..." },
+                "remind_at": { "type": "string", "description": "HH:MM to remind on due days not done yet." },
+            }),
+            &["name"],
+            false,
+            false,
+        ),
+        tool(
             "list_templates",
             "List task templates",
             "List the task templates saved in a profile (a task with subtasks to add again and again).",
@@ -693,7 +790,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 17);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 20);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -726,6 +823,14 @@ mod tests {
         assert_eq!(call(&srv, "list_tasks", json!({"filter": "Nope"}))["isError"], true);
         assert_eq!(ok(&srv, "list_filters", json!({})), json!([]));
         assert_eq!(ok(&srv, "list_templates", json!({})), json!([]));
+        let h = ok(&srv, "create_habit", json!({"name": "Water", "kind": "count", "goal": 8, "unit": "glasses"}));
+        assert_eq!(h["target"], 8.0);
+        assert_eq!(call(&srv, "create_habit", json!({"name": "X", "kind": "sometimes"}))["isError"], true);
+        assert_eq!(ok(&srv, "log_habit", json!({"habit": "water", "value": 3}))["value"], 3.0);
+        assert_eq!(ok(&srv, "log_habit", json!({"habit": "Water"}))["done"], true, "no value: the goal");
+        let list = ok(&srv, "list_habits", json!({}));
+        assert_eq!((list[0]["done_today"].clone(), list[0]["streak"].clone()), (json!(true), json!(1)));
+        assert_eq!(call(&srv, "log_habit", json!({"habit": "Nope"}))["isError"], true);
         assert_eq!(call(&srv, "use_template", json!({"template": "Packing"}))["isError"], true);
         assert_eq!(ok(&srv, "search", json!({"query": "errands"}))["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);

@@ -178,6 +178,62 @@ CREATE INDEX snoozed_until ON snoozed(until);
 -- Reminders put away from the recent reminders list.
 ALTER TABLE notified ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- Every time a task was completed (a repeating task once per occurrence),
+-- for history and analytics. Reopening a task deletes its latest one.
+CREATE TABLE completions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    due TEXT,
+    at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX completions_at ON completions(at);
+CREATE INDEX completions_task ON completions(task_id);
+-- Habits. kind: check, count or duration (minutes); target: the day's goal.
+CREATE TABLE habits (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'check',
+    target REAL NOT NULL DEFAULT 1,
+    unit TEXT NOT NULL DEFAULT '',
+    color TEXT,
+    remind_at TEXT,
+    archived INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+-- Which days a habit is due: a repeat rule from start_date until the next
+-- schedule's start_date, so a new schedule never rewrites past days. id is
+-- "<habit id>:<start_date>": two devices changing it the same day edit one row.
+CREATE TABLE habit_schedules (
+    id TEXT PRIMARY KEY,
+    habit_id TEXT NOT NULL,
+    rrule TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX habit_schedules_habit ON habit_schedules(habit_id);
+-- One row per habit and day; id is "<habit id>:<date>" for the same reason.
+CREATE TABLE habit_entries (
+    id TEXT PRIMARY KEY,
+    habit_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    value REAL NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX habit_entries_habit ON habit_entries(habit_id, date);
+"#,
 ];
 
 impl Store {

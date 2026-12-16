@@ -106,6 +106,33 @@ from the run's "Artifacts" section.
 In the task box: `Pay rent #home !3 ^2026-12-31` adds tag `home`, high
 priority and a due date. `^today` and `^tomorrow` work too.
 
+Completing a task adds a row to `completions` (task id, its title and due date
+at the time, and the local time it was done), so a repeating task leaves a
+record each time it moves on. Reopening a done task takes its latest record
+back. `completions_between` reads them; the coming analytics use them.
+
+### Habits
+
+A habit (`habits`) is a check (done or not), a count with a unit, or a
+duration in minutes, with a goal for the day (`target`; 1 for a check). Its
+schedule is a repeat rule in `habit_schedules`, one row per period with the
+id `<habit>:<start date>`: changing the rule starts a new period today, so
+past days are judged by the rule they had. The first period starts at
+`0000-01-01`, meaning "from the beginning". Rules can't end (no COUNT or
+UNTIL). Each day's value is a row in `habit_entries` with the id
+`<habit>:<date>`, so two devices logging the same day merge into one row;
+clearing a day soft-deletes it. Future days can't be logged.
+
+A day is done when its value reaches the goal. A streak counts done days that
+were due in a row, skipping days the habit isn't due; today doesn't break it
+until it's over, and logging on a day that isn't due doesn't add to it.
+Streaks count from the first day anything was logged. `rate_30` is the share
+of the due days in the last 30 that were done (from the first logged day;
+today counts once it's done).
+A habit with `remind_at` reminds on its due days at that time, key
+`habit:<id>:<date>`, until the day is done. Archived habits are hidden and
+their history kept.
+
 ## Reminders
 
 `tend-core`'s `due_reminders` decides what is due; `src-tauri/src/reminders.rs`
@@ -221,7 +248,8 @@ claude mcp add tend -- "C:\Program Files\tend\tend.exe" --mcp
 
 Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filter`, with a `sort`), `list_filters`, `list_templates`, `use_template`, `list_lists`, `create_list`,
 `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
-`create_event`, `update_event`, `delete_event`, `search`. Every tool takes an optional
+`create_event`, `update_event`, `delete_event`, `search`, `list_habits`,
+`log_habit`, `create_habit`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.
 
 Only profiles with "Let Claude see this profile" are visible; others act as

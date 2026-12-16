@@ -150,9 +150,14 @@ export async function remindersDialog(changed: () => unknown) {
         h("strong", {}, r.title),
         h("small", {}, `${r.body} · reminded ${when(r)}`)),
       h("div", { class: "reminder-actions" },
-        r.kind === "task"
+        r.kind === "task" || r.kind === "habit"
           ? h("button", { type: "button", class: "ghost", onclick: () => done(r, async () => {
-              await api.taskComplete(r.item_id);
+              if (r.kind === "task") await api.taskComplete(r.item_id);
+              else {
+                // Done: the day's goal.
+                const hb = (await api.habitsAll()).find((x) => x.id === r.item_id);
+                if (hb) await api.habitLog(hb.id, r.item_when, hb.target);
+              }
               await api.reminderDismiss(r.key);
             }, `Finished "${r.title}".`) }, "Done")
           : null,

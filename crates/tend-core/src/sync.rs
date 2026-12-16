@@ -574,18 +574,24 @@ impl Store {
     pub fn sync_conflicts(&self, limit: usize) -> Result<Vec<SyncConflict>> {
         let mut st = self.conn.prepare(
             "SELECT c.at, c.tbl, c.item, c.field, c.kept, c.lost, \
-                    COALESCE(t.title, e.title, l.name, '') \
+                    COALESCE(t.title, e.title, l.name, h.name, '') \
              FROM sync_conflicts c \
              LEFT JOIN tasks t ON c.tbl = 'tasks' AND t.id = c.item \
              LEFT JOIN events e ON c.tbl = 'events' AND e.id = c.item \
              LEFT JOIN lists l ON c.tbl = 'lists' AND l.id = c.item \
+             LEFT JOIN habits h ON h.id = CASE c.tbl WHEN 'habits' THEN c.item \
+                 WHEN 'habit_entries' THEN substr(c.item, 1, instr(c.item, ':') - 1) END \
              ORDER BY c.rowid DESC LIMIT ?1",
         )?;
         let rows = st.query_map([limit as i64], |r| {
             let tbl: String = r.get(1)?;
             Ok(SyncConflict {
                 at: r.get(0)?,
-                kind: tbl.trim_end_matches('s').to_string(),
+                kind: match tbl.as_str() {
+                    "habit_entries" => "habit entry".to_string(),
+                    "habit_schedules" => "habit schedule".to_string(),
+                    t => t.trim_end_matches('s').to_string(),
+                },
                 item_id: r.get(2)?,
                 field: r.get(3)?,
                 kept: display(&r.get::<_, String>(4)?),
@@ -958,6 +964,45 @@ mod tests {
             s.restore_filter(&f.id).unwrap();
             assert_eq!(s.filter(&f.id).unwrap().name, "Important!");
         }
+    }
+
+    #[test]
+    fn habits_and_completions_sync() {
+        let (_d, folder, key, a, b) = pair();
+        let h = a
+            .create_habit(crate::HabitInput {
+                name: "Water".into(),
+                kind: crate::HabitKind::Count,
+                target: Some(8.0),
+                ..Default::default()
+            })
+            .unwrap();
+        let t = task(&a, "Post letter");
+        a.complete_task(&t).unwrap();
+        round(&folder, &key, &a, &b);
+        assert_eq!(b.habits(false).unwrap()[0].name, "Water");
+        assert_eq!(b.completions_between("2000-01-01", "2100-01-01").unwrap().len(), 1);
+        // Both log the same day: one row, the later value everywhere.
+        a.log_habit(&h.id, "2026-12-14", Some(3.0)).unwrap();
+        b.log_habit(&h.id, "2026-12-14", Some(5.0)).unwrap();
+        // And both change the schedule the same day: one schedule row.
+        let weekly = |r: &str| crate::HabitInput {
+            name: "Water".into(),
+            kind: crate::HabitKind::Count,
+            target: Some(8.0),
+            rrule: Some(r.into()),
+            ..Default::default()
+        };
+        a.update_habit(&h.id, weekly("FREQ=WEEKLY;BYDAY=MO")).unwrap();
+        b.update_habit(&h.id, weekly("FREQ=WEEKLY;BYDAY=TU")).unwrap();
+        round(&folder, &key, &a, &b);
+        let va = a.habit_days(&h.id, "2026-12-14", "2026-12-15").unwrap()[0].value;
+        let vb = b.habit_days(&h.id, "2026-12-14", "2026-12-15").unwrap()[0].value;
+        assert_eq!(va, vb);
+        assert_eq!(va, Some(5.0));
+        assert_eq!(a.habit(&h.id).unwrap().rrule, b.habit(&h.id).unwrap().rrule);
+        let n: i64 = a.conn.query_row("SELECT COUNT(*) FROM habit_schedules", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
     }
 
     #[test]
