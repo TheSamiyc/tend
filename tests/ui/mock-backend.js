@@ -179,6 +179,9 @@
     // start with window.__appearance (text) and window.__themes ([{ id, text }]).
     appearance_get: () => localStorage.getItem("__mock.appearance") ?? window.__appearance ?? "",
     appearance_set: ({ text }) => { JSON.parse(text); localStorage.setItem("__mock.appearance", text); return null; },
+    // The open profile's layouts; start with window.__layout (text).
+    layout_get: () => localStorage.getItem("__mock.layout") ?? window.__layout ?? "",
+    layout_set: ({ text }) => { JSON.parse(text); localStorage.setItem("__mock.layout", text); return null; },
     themes_list: () => JSON.parse(localStorage.getItem("__mock.themes") ?? "null") ?? window.__themes ?? [],
     theme_write: ({ id, text }) => {
       JSON.parse(text);
@@ -441,6 +444,8 @@
     convertFileSrc: (p) => p,
     invoke: async (cmd, args) => {
       window.__calls.push({ cmd, args });
+      // window.__fail = ["stats"] makes those commands fail, as a broken backend would.
+      if ((window.__fail ?? []).includes(cmd)) throw `Test failure in ${cmd}`;
       const f = handlers[cmd];
       return f ? f(args ?? {}) : null;
     },

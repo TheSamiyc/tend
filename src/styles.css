@@ -626,6 +626,53 @@ button.link { color: var(--accent-text); text-decoration: underline; min-height:
 .insights { display: flex; flex-direction: column; gap: var(--space-4); transition: opacity var(--duration) var(--ease); }
 .insights.loading { opacity: .6; }
 .range-picker { align-self: flex-start; }
+/* ---- Dashboard ---- */
+.dash-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: var(--space-4); align-items: start; container-type: inline-size; }
+.widget { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2) var(--space-3) var(--space-3); min-width: 0; background: var(--bg); }
+.widget:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.widget.size-m { grid-column: span 2; }
+.widget.size-l { grid-column: 1 / -1; }
+@container (max-width: 36rem) { .widget.size-m { grid-column: 1 / -1; } }
+.widget-head { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control); }
+.widget-head h2 { margin: 0; font-size: var(--text-base); flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.widget-body { min-width: 0; }
+.widget-body > .hint, .widget-body p { margin: var(--space-1) 0; }
+.widget-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.widget-list li { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control); flex-wrap: wrap; }
+.widget-item-title { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.widget-when { color: var(--muted); font-size: var(--text-sm); }
+.widget-check { display: inline-flex; align-items: center; justify-content: center; min-width: var(--control); min-height: var(--control); margin-left: calc(var(--space-2) * -1); cursor: pointer; }
+.widget-item-title .widget-when { display: block; }
+button.widget-item-title { min-height: var(--control); border-radius: var(--radius-sm); padding: 0 var(--space-1); }
+button.widget-item-title:hover { background: var(--hover); }
+.widget-menu { color: var(--muted); }
+.widget-event { flex-wrap: nowrap; }
+.widget-event .widget-when { min-width: 7.5em; }
+.widget-habit.done .widget-item-title { color: var(--muted); }
+.widget-more { margin-top: var(--space-2); }
+.widget-error p:first-child { font-weight: 600; }
+.widget-timer .row { gap: var(--space-2); flex-wrap: wrap; }
+.widget-clock { font-size: calc(var(--font-size) * 2.2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.widget-note { max-height: 22rem; overflow: auto; }
+.widget-note-title { font-weight: 600; }
+.widget .quick-form { margin: var(--space-1) 0 0; }
+.widget.loading .skeleton { height: 0.9em; margin: var(--space-2) 0; border-radius: var(--radius-sm); background: var(--line); }
+.widget.loading .skeleton.short { width: 60%; }
+.glyph-more { stroke-width: 3.2; }
+.mini-month-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.mini-month-title { font-weight: 600; }
+.mini-month table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.mini-month th { font-weight: normal; color: var(--muted); font-size: var(--text-xs); padding: 2px 0; }
+.mini-month td { padding: 1px; text-align: center; }
+.mini-day { width: 100%; min-height: max(24px, calc(var(--font-size) * 2)); min-width: 24px; padding: 0; border-radius: var(--radius-sm); font-variant-numeric: tabular-nums; position: relative; }
+.mini-day.out { color: var(--muted); }
+.mini-day.today { background: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+.mini-day.busy::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+@media (forced-colors: active) {
+  .mini-day.today { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .widget { border-color: CanvasText; }
+}
+
 .insights-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--space-4); }
 .tiles { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
 .tile { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-3); }

@@ -132,6 +132,25 @@ the number: each one moves with the person's settings.
 Icons come from `icon(name)` in `src/icons.ts`. They are line drawings on a
 24px grid that take the text color. To add one, add its path data there.
 
+## Dashboard widgets
+
+The Dashboard (`src/dashboard.ts`) is a grid of widgets. A widget type is
+registered with `registerWidget({ type, title, description, size, load, view })`:
+
+- `load(config, id)` fetches what it shows. If it rejects, the widget shows its
+  error and a Try again button; the other widgets are not affected.
+- `view(data, ctx)` draws it. It handles "nothing here" itself, with a line
+  that says what to do.
+- A widget is drawn again only when its data, size or settings changed, so a
+  widget keeps its place, scroll and keyboard focus while the rest updates.
+- Optional: `settings(config)` for fields in the widget's options, `defaults`,
+  `sizes` (Small, Medium and Wide; one column on a phone) and `heading(config)`.
+
+The layout (which widgets, their order, size and settings) is saved per
+profile in `layouts/<profile id>.json` in the app's data folder, with one
+Dashboard per kind of device (`desktop`, `phone`). Widgets of an unknown type
+(an addon that is off) are kept in the file and shown as unavailable.
+
 ## Checking a change
 
 `npm run test:ui` runs these checks:

@@ -36,6 +36,13 @@ const test = (name, fn) => tests.push({ name, fn });
 const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
+/** tend opens to the Dashboard; most tests start from Today. */
+async function startOnToday(page) {
+  await page.getByRole("heading", { name: "Dashboard" }).waitFor();
+  await page.locator(".sidebar nav .nav-item", { hasText: /^Today$/ }).evaluate((b) => b.click());
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+}
+
 async function open(addons = [], pageOptions = {}, homeSync = "synced", profileColor = "#6b8afd") {
   const page = await browser.newPage(pageOptions);
   await page.addInitScript(([m, c]) => { window.__homeSync = m; window.__profileColor = c; }, [homeSync, profileColor]);
@@ -44,7 +51,7 @@ async function open(addons = [], pageOptions = {}, homeSync = "synced", profileC
   await page.addInitScript((a) => { window.__addons = a; }, addons);
   await page.addInitScript(mock);
   await page.goto(`http://localhost:${PORT}/`);
-  await page.getByRole("heading", { name: "Today" }).waitFor();
+  await startOnToday(page);
   return { page, errors };
 }
 
@@ -742,7 +749,7 @@ test("With no habits the view says how to start", async () => {
   await page.addInitScript(() => { window.__noHabits = true; });
   await page.addInitScript(mock);
   await page.goto(`http://localhost:${PORT}/`);
-  await page.getByRole("button", { name: "Habits" }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Habits" }).click();
   await page.getByText("No habits yet").waitFor();
 });
 
@@ -753,7 +760,7 @@ async function openWith(init, pageOptions = {}) {
   await page.addInitScript(init);
   await page.addInitScript(mock);
   await page.goto(`http://localhost:${PORT}/`);
-  await page.getByRole("heading", { name: "Today" }).waitFor();
+  await startOnToday(page);
   return { page, errors };
 }
 
@@ -1747,7 +1754,7 @@ test("A damaged appearance or theme file doesn't stop tend", async () => {
   });
   await page.addInitScript(mock);
   await page.goto(`http://localhost:${PORT}/`);
-  await page.getByRole("heading", { name: "Today" }).waitFor();
+  await startOnToday(page);
   await openAppearance(page);
   await page.getByText("Your appearance settings couldn't be read").waitFor();
   const text = await page.locator("main").innerText();
@@ -1845,6 +1852,7 @@ async function eachView(page, check, menu = false) {
     await check(name);
   };
   await check("Today");
+  await go("Dashboard", () => page.waitForFunction(() => document.querySelectorAll(".widget").length > 0 && !document.querySelector(".widget.loading")));
   await go("Upcoming", () => page.getByRole("heading", { name: "Upcoming" }).waitFor());
   await go("All tasks", () => page.getByLabel("Sort by").waitFor());
   await go("Calendar", () => page.getByRole("button", { name: "Month" }).waitFor());
@@ -1889,7 +1897,7 @@ for (const [width, height] of [[1200, 800], [390, 800], [320, 700]]) {
     await page.addInitScript(() => { window.__appearance = JSON.stringify({ base: "minimal", changes: { font: { size: 22 }, density: "roomy" } }); });
     await page.addInitScript(mock);
     await page.goto(`http://localhost:${PORT}/`);
-    await page.getByRole("heading", { name: "Today" }).waitFor();
+    await startOnToday(page);
     assert(await bodyStyle(page, "fontSize") === "22px", "22px text");
     const problems = [];
     await eachView(page, async (name) => {
@@ -2065,6 +2073,190 @@ test("Commands come from every part of the app and are ranked by title", async (
   assert(r.water === "Water the garden", `title start ranks first: ${r.water}`);
   assert(r.echo, "commands can depend on what's typed");
   assert(r.all > 25, `the app registers its commands: ${r.all}`);
+});
+
+// ---- Dashboard ----
+
+async function openDashboard(init = () => {}, arg = null, pageOptions = {}) {
+  const page = await browser.newPage(pageOptions);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(init, arg);
+  await page.addInitScript(mock);
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByRole("heading", { name: "Dashboard" }).waitFor();
+  await dashboardReady(page);
+  return { page, errors };
+}
+
+const dashboardReady = (page) => page.waitForFunction(() =>
+  document.querySelectorAll(".widget").length > 0 && !document.querySelector(".widget.loading"));
+const widget = (page, name) => page.getByRole("region", { name, exact: true });
+const savedDashboard = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("__mock.layout") ?? "{}").desktop?.dashboard ?? null);
+
+test("tend opens to the Dashboard, with widgets showing the day", async () => {
+  const { page, errors } = await openDashboard();
+  assert(await page.title() === "Dashboard · tend", await page.title());
+  assert(await page.locator(".sidebar").getByRole("button", { name: "Dashboard" }).getAttribute("aria-current") === "page", "Dashboard is current");
+  const names = await page.locator(".widget h2").allInnerTexts();
+  assert(JSON.stringify(names) === JSON.stringify(["Quick add", "Today's tasks", "Next 7 days", "Habits", "Timer", "Month"]), names.join(", "));
+  await widget(page, "Today's tasks").getByRole("button", { name: "Water plants" }).waitFor();
+  await widget(page, "Habits").getByLabel("Done today: Stretch").waitFor();
+  await widget(page, "Timer").getByRole("button", { name: "Start focus" }).waitFor();
+  assert(await widget(page, "Month").locator("[aria-current=date]").count() === 1, "today is marked");
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const problems = await axeProblems(page);
+    assert(problems.length === 0, `${scheme}: ${problems.join("\n")}`);
+  }
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Widgets are added, resized, moved, set up and removed, and the Dashboard is kept", async () => {
+  const { page, errors } = await openDashboard();
+  await page.getByRole("button", { name: "Add widget" }).click();
+  const picker = page.locator("dialog[open]");
+  for (const name of ["Quick add", "Today's tasks", "Upcoming events", "Month", "Habits", "Timer", "Goals", "Pinned note", "Insights chart"]) {
+    await picker.getByRole("radio", { name: new RegExp(`^${name}`) }).waitFor();
+  }
+  await picker.getByLabel(/^Goals/).check();
+  await picker.getByRole("button", { name: "Add" }).click();
+  await widget(page, "Goals").waitFor();
+  assert(await page.evaluate(() => document.activeElement?.closest(".widget")?.dataset.widget) === "goals", "the keyboard goes to the new widget");
+  let saved = await savedDashboard(page);
+  assert(saved.length === 7 && saved[6].type === "goals", JSON.stringify(saved));
+
+  // Wide, and first.
+  await widget(page, "Goals").getByRole("button", { name: "Options for Goals" }).click();
+  const d = page.locator("dialog[open]");
+  await d.getByLabel("Wide").check();
+  await d.getByLabel("Place on the Dashboard").selectOption("0");
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => document.querySelector(".widget")?.dataset.widget === "goals");
+  assert(await page.locator(".widget").first().evaluate((el) => el.classList.contains("size-l")), "wide");
+  saved = await savedDashboard(page);
+  assert(saved[0].type === "goals" && saved[0].size === "l", JSON.stringify(saved[0]));
+
+  // Settings: upcoming events over 14 days.
+  await widget(page, "Next 7 days").getByRole("button", { name: "Options for Next 7 days" }).click();
+  await d.getByLabel("Show events in the next").selectOption("14");
+  await d.getByRole("button", { name: "Save" }).click();
+  await widget(page, "Next 14 days").waitFor();
+
+  // Remove, then Undo.
+  await widget(page, "Timer").getByRole("button", { name: "Options for Timer" }).click();
+  await d.getByRole("button", { name: "Remove" }).click();
+  await page.waitForFunction(() => !document.querySelector('[data-widget="timer"]'));
+  await page.getByRole("button", { name: "Undo" }).click();
+  await widget(page, "Timer").waitFor();
+
+  // Kept after a restart.
+  await page.reload();
+  await page.getByRole("heading", { name: "Dashboard" }).waitFor();
+  await dashboardReady(page);
+  const names = await page.locator(".widget h2").allInnerTexts();
+  assert(names[0] === "Goals" && names.includes("Next 14 days") && names.includes("Timer"), names.join(", "));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+const layoutOf = (...dashboard) => JSON.stringify({ tend_layout: 1, desktop: { dashboard } });
+
+test("A widget that fails shows what went wrong, and the others still work", async () => {
+  const { page, errors } = await openDashboard((l) => { window.__layout = l; window.__fail = ["stats"]; },
+    layoutOf({ id: "chart", type: "insights", size: "m", config: {} }, { id: "today", type: "today", size: "s", config: {} }));
+  const chart = widget(page, "Tasks done, last 7 days");
+  await chart.getByText("This widget couldn't load.").waitFor();
+  await chart.getByText("Test failure in stats").waitFor();
+  await widget(page, "Today's tasks").getByRole("button", { name: "Water plants" }).waitFor();
+  await page.evaluate(() => { window.__fail = []; });
+  await chart.getByRole("button", { name: "Try again" }).click();
+  await chart.locator(".plot").waitFor();
+  assert(await chart.getByText("This widget couldn't load.").count() === 0, "error gone");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A widget is only drawn again when what it shows changed", async () => {
+  const { page, errors } = await openDashboard(() => { window.__keepCreated = true; });
+  await page.evaluate(() => { for (const w of document.querySelectorAll(".widget")) w.__mark = true; });
+  const input = widget(page, "Quick add").getByLabel("Add a task");
+  await input.fill("Buy milk #home");
+  await input.press("Enter");
+  await widget(page, "Today's tasks").getByRole("button", { name: "Buy milk" }).waitFor();
+  const kept = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".widget")].map((w) => [w.dataset.widget, !!w.__mark])));
+  assert(!kept.today, "Today's tasks changed, so it is drawn again");
+  assert(kept.timer && kept.habits && kept["quick-add"], JSON.stringify(kept));
+  // Quick add: due today, the box is empty and keeps the keyboard.
+  const made = (await calls(page, "task_create")).pop().args.input;
+  assert(made.title === "Buy milk" && made.tags[0] === "home" && made.due === await page.evaluate(() => { const d = new Date(); const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }), JSON.stringify(made));
+  assert(await input.inputValue() === "", "emptied");
+  assert(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")) === "Add a task", "keyboard stays in the box");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("The month widget pages through months and opens a day in the calendar", async () => {
+  const { page, errors } = await openDashboard();
+  const month = widget(page, "Month");
+  const title = () => month.locator(".mini-month-title").innerText();
+  const now = await title();
+  await month.getByRole("button", { name: "Next month" }).click();
+  await page.waitForFunction((t) => document.querySelector(".mini-month-title")?.textContent !== t, now);
+  assert(await month.locator("[aria-current=date]").count() === 0, "today isn't in next month");
+  await month.getByRole("button", { name: "Previous month" }).click();
+  await page.waitForFunction((t) => document.querySelector(".mini-month-title")?.textContent === t, now);
+  await month.locator("[aria-current=date]").click();
+  await page.locator(".sidebar").getByRole("button", { name: "Calendar" }).and(page.locator("[aria-current=page]")).waitFor();
+  await page.getByRole("button", { name: "Day", exact: true }).and(page.locator(".active, [aria-pressed=true]")).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A damaged Dashboard file and widgets from a missing addon don't break the Dashboard", async () => {
+  const { page, errors } = await openDashboard((l) => { window.__layout = l; }, layoutOf(
+    { id: "a", type: "timer", size: "huge", config: [] }, { id: "a", type: "habits" }, { type: "today" }, "junk",
+    { id: "x", type: "addon:weather:now", size: "s", config: {} }));
+  const names = await page.locator(".widget h2").allInnerTexts();
+  assert(JSON.stringify(names) === JSON.stringify(["Timer", "Widget not available"]), names.join(", "));
+  assert(await page.locator('[data-widget="timer"]').evaluate((el) => el.classList.contains("size-s")), "unknown size becomes small");
+  const missing = widget(page, "Widget not available");
+  await missing.getByText("comes from an addon that is off or removed").waitFor();
+  await missing.getByRole("button", { name: "Options for Widget not available" }).click();
+  await page.locator("dialog[open]").getByRole("button", { name: "Remove" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".widget").length === 1);
+  const saved = await savedDashboard(page);
+  assert(saved.length === 1 && saved[0].id === "a", JSON.stringify(saved));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("The Dashboard can be reset, and the start page changed, from the command bar and Appearance", async () => {
+  const { page, errors } = await openDashboard((l) => { window.__layout = l; }, layoutOf({ id: "t", type: "timer", size: "s", config: {} }));
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("reset the dash");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".widget").length === 6);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".widget").length === 1);
+  // Opening to Today instead.
+  await openAppearance(page);
+  await page.locator("select[name=start]").selectOption("today");
+  await page.waitForTimeout(400);
+  await page.reload();
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("On a phone the Dashboard is one column with big enough targets", async () => {
+  const { page, errors } = await openDashboard(() => {}, null, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const lefts = await page.locator(".widget").evaluateAll((els) => [...new Set(els.map((e) => Math.round(e.getBoundingClientRect().left)))]);
+  assert(lefts.length === 1, `one column: ${lefts}`);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+  assert(!overflow, "nothing spills sideways");
+  // A checkbox counts by the label around it, which takes the tap.
+  const small = await page.locator(".widget button:visible, .widget input:visible").evaluateAll((els) => els
+    .filter((e) => !e.closest(".mini-month"))
+    .map((e) => (e.type === "checkbox" && e.closest("label")) || e)
+    .map((e) => [e.getAttribute("aria-label") ?? e.textContent, e.getBoundingClientRect().height])
+    .filter(([, hgt]) => hgt < 44));
+  assert(small.length === 0, JSON.stringify(small));
+  assert(errors.length === 0, errors.join("; "));
 });
 
 let failed = 0;

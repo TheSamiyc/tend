@@ -57,7 +57,7 @@
       "additionalProperties": false,
       "properties": {
         "sidebar": { "enum": ["left", "right"] },
-        "start": { "enum": ["today", "upcoming", "all", "calendar", "habits", "goals", "notes", "time", "insights", "assistant"] }
+        "start": { "enum": ["dashboard", "today", "upcoming", "all", "calendar", "habits", "goals", "notes", "time", "insights", "assistant"] }
       }
     }
   }

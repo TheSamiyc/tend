@@ -32,7 +32,7 @@ export const PALETTE_LABELS: Record<keyof Palette, string> = {
 
 /** Views tend can open to. */
 export const START_PAGES = [
-  ["today", "Today"], ["upcoming", "Upcoming"], ["all", "All tasks"], ["calendar", "Calendar"], ["habits", "Habits"],
+  ["dashboard", "Dashboard"], ["today", "Today"], ["upcoming", "Upcoming"], ["all", "All tasks"], ["calendar", "Calendar"], ["habits", "Habits"],
   ["goals", "Goals"], ["notes", "Notes"], ["time", "Time"], ["insights", "Insights"], ["assistant", "Assistant"],
 ] as const;
 export type StartPage = typeof START_PAGES[number][0];
@@ -324,7 +324,7 @@ export function resolve(doc: ThemeDoc): Resolved {
     font: { family, size: clamp(doc.font?.size ?? LIMITS.fontSize.default, LIMITS.fontSize.min, LIMITS.fontSize.max) },
     radius: clamp(doc.shape?.radius ?? LIMITS.radius.default, LIMITS.radius.min, LIMITS.radius.max),
     density: doc.density ?? "comfortable",
-    layout: { sidebar: doc.layout?.sidebar ?? "left", start: doc.layout?.start ?? "today" },
+    layout: { sidebar: doc.layout?.sidebar ?? "left", start: doc.layout?.start ?? "dashboard" },
     fixes: [...new Set(fixes)],
   };
 }
