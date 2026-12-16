@@ -298,6 +298,41 @@ fn habit_set_goal(state: State<AppState>, habit_id: String, goal_id: Option<Stri
 }
 
 #[tauri::command]
+fn notes_list(state: State<AppState>, query: Option<String>) -> Res<Vec<tend_core::Note>> {
+    state.store.lock().unwrap().notes(query.as_deref(), 500)
+}
+
+#[tauri::command]
+fn notes_about(state: State<AppState>, goal_id: Option<String>, task_id: Option<String>) -> Res<Vec<tend_core::Note>> {
+    state.store.lock().unwrap().notes_about(goal_id.as_deref(), task_id.as_deref())
+}
+
+#[tauri::command]
+fn note_get(state: State<AppState>, id: String) -> Res<tend_core::Note> {
+    state.store.lock().unwrap().note(&id)
+}
+
+#[tauri::command]
+fn note_create(state: State<AppState>, input: tend_core::NoteInput) -> Res<tend_core::Note> {
+    write(&state, |s| s.create_note(input))
+}
+
+#[tauri::command]
+fn note_update(state: State<AppState>, id: String, input: tend_core::NoteInput) -> Res<tend_core::Note> {
+    write(&state, |s| s.update_note(&id, input))
+}
+
+#[tauri::command]
+fn note_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_note(&id))
+}
+
+#[tauri::command]
+fn note_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_note(&id))
+}
+
+#[tauri::command]
 fn timer_running(state: State<AppState>) -> Res<Option<tend_core::TimeEntry>> {
     state.store.lock().unwrap().running_timer()
 }
@@ -944,6 +979,13 @@ pub fn run() {
             milestone_restore,
             task_set_goal,
             habit_set_goal,
+            notes_list,
+            notes_about,
+            note_get,
+            note_create,
+            note_update,
+            note_delete,
+            note_restore,
             timer_running,
             timer_start,
             timer_stop,

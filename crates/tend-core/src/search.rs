@@ -8,6 +8,8 @@ use crate::{Event, Result, Store, Task};
 pub struct SearchResults {
     pub tasks: Vec<Task>,
     pub events: Vec<Event>,
+    #[serde(default)]
+    pub notes: Vec<crate::Note>,
 }
 
 /// `%`, `_` and `\` match themselves.
@@ -54,7 +56,8 @@ impl Store {
             })
             .collect();
         let events = self.query_events(&event_cond.join(" AND "), &args, limit)?;
-        Ok(SearchResults { tasks, events })
+        let notes = self.notes(Some(query.trim_start_matches('#')), limit)?;
+        Ok(SearchResults { tasks, events, notes })
     }
 }
 

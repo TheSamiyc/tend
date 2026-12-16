@@ -343,6 +343,67 @@ impl Server {
                 let done = args.get("done").and_then(Value::as_bool).unwrap_or(true);
                 Ok(serde_json::to_value(st.set_milestone_done(req(args, "id")?, done).map_err(s)?).map_err(s)?)
             }
+            "list_notes" => {
+                let (_, st) = self.profile(args)?;
+                let notes = st.notes(str_arg(args, "query"), 100).map_err(s)?;
+                // Titles and a start of each body; read_note gives the whole.
+                Ok(json!(notes
+                    .iter()
+                    .map(|n| json!({
+                        "id": n.id,
+                        "title": n.title,
+                        "preview": n.body.chars().take(200).collect::<String>(),
+                        "pinned": n.pinned,
+                        "goal_id": n.goal_id,
+                        "task_id": n.task_id,
+                    }))
+                    .collect::<Vec<_>>()))
+            }
+            "read_note" => {
+                let (_, st) = self.profile(args)?;
+                Ok(serde_json::to_value(st.note(req(args, "id")?).map_err(s)?).map_err(s)?)
+            }
+            "create_note" => {
+                let (_, st) = self.profile(args)?;
+                let n = st
+                    .create_note(tend_core::NoteInput {
+                        title: str_arg(args, "title").unwrap_or("").to_string(),
+                        body: str_arg(args, "body").unwrap_or("").to_string(),
+                        goal_id: str_arg(args, "goal_id").map(str::to_string),
+                        task_id: str_arg(args, "task_id").map(str::to_string),
+                        ..Default::default()
+                    })
+                    .map_err(s)?;
+                Ok(serde_json::to_value(n).map_err(s)?)
+            }
+            "update_note" => {
+                let (_, st) = self.profile(args)?;
+                let id = req(args, "id")?;
+                let old = st.note(id).map_err(s)?;
+                let mut body = old.body.clone();
+                if let Some(b) = str_arg(args, "body") {
+                    body = b.to_string();
+                }
+                if let Some(more) = str_arg(args, "append") {
+                    if !body.is_empty() && !body.ends_with('\n') {
+                        body.push('\n');
+                    }
+                    body.push_str(more);
+                }
+                let n = st
+                    .update_note(
+                        id,
+                        tend_core::NoteInput {
+                            title: str_arg(args, "title").map(str::to_string).unwrap_or(old.title),
+                            body,
+                            pinned: old.pinned,
+                            goal_id: old.goal_id,
+                            task_id: old.task_id,
+                        },
+                    )
+                    .map_err(s)?;
+                Ok(serde_json::to_value(n).map_err(s)?)
+            }
             "get_timer" => {
                 let (_, st) = self.profile(args)?;
                 Ok(serde_json::to_value(st.running_timer().map_err(s)?).map_err(s)?)
@@ -853,6 +914,52 @@ pub fn definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "list_notes",
+            "List notes",
+            "Notes (pinned first, then latest changed) with a preview; with query, only those containing every word.",
+            json!({ "query": { "type": "string" } }),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "read_note",
+            "Read a note",
+            "A note's whole Markdown body.",
+            json!({ "id": { "type": "string" } }),
+            &["id"],
+            true,
+            false,
+        ),
+        tool(
+            "create_note",
+            "Create note",
+            "Add a Markdown note (\"- [ ] item\" lines are checklist items), optionally about a goal or task.",
+            json!({
+                "title": { "type": "string", "description": "Defaults to the body's first line." },
+                "body": { "type": "string" },
+                "goal_id": { "type": "string" },
+                "task_id": { "type": "string" },
+            }),
+            &[],
+            false,
+            false,
+        ),
+        tool(
+            "update_note",
+            "Update note",
+            "Change a note's title or body, or append lines to it.",
+            json!({
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "body": { "type": "string", "description": "Replaces the whole body." },
+                "append": { "type": "string", "description": "Added at the end on a new line." },
+            }),
+            &["id"],
+            false,
+            false,
+        ),
+        tool(
             "get_timer",
             "Get the running timer",
             "The timer or focus session running now, or null. Times are UTC.",
@@ -999,7 +1106,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 29);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 33);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -1050,6 +1157,14 @@ mod tests {
         let goals = ok(&srv, "list_goals", json!({}));
         assert_eq!(goals[0]["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(goals[0]["progress"], json!(1.0 / 3.0));
+        let n = ok(&srv, "create_note", json!({"body": "# Packing\n- [ ] socks"}));
+        assert_eq!(n["title"], "Packing");
+        let nid = n["id"].as_str().unwrap();
+        let n = ok(&srv, "update_note", json!({"id": nid, "append": "- [ ] charger"}));
+        assert_eq!(n["body"], "# Packing\n- [ ] socks\n- [ ] charger");
+        assert_eq!(ok(&srv, "list_notes", json!({"query": "charger"}))[0]["id"], nid);
+        assert_eq!(ok(&srv, "read_note", json!({"id": nid}))["title"], "Packing");
+        assert_eq!(call(&srv, "read_note", json!({"id": "nope"}))["isError"], true);
         assert_eq!(ok(&srv, "get_timer", json!({})), Value::Null);
         let tm = ok(&srv, "start_timer", json!({"task_id": id, "focus_minutes": 25}));
         assert_eq!(
