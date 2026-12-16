@@ -380,6 +380,29 @@ export interface SyncError {
   message: string;
 }
 
+/** One local day of the dashboard's range. Seconds for time. */
+export interface DayStats {
+  date: string;
+  tasks_done: number;
+  tracked: number;
+  focus: number;
+  habits_due: number;
+  habits_done: number;
+}
+
+export interface Stats {
+  from: string;
+  to: string;
+  days: DayStats[];
+  tasks_done: number;
+  tracked: number;
+  focus: number;
+  focus_sessions: number;
+  top_tasks: { task_id: string | null; title: string; seconds: number }[];
+  tags: { tag: string; done: number }[];
+  habits: { habit_id: string; name: string; color: string | null; due: number; done: number }[];
+}
+
 export const api = {
   syncEnable: (id: string, parent: string, password: string) => invoke<Profile>("sync_enable", { id, parent, password }),
   syncJoin: (folder: string, password: string) => invoke<ProfilesView>("sync_join", { folder, password }),
@@ -453,6 +476,8 @@ export const api = {
   timerRunning: () => invoke<TimeEntry | null>("timer_running"),
   timerStart: (input: TimerStart) => invoke<TimeEntry>("timer_start", { input }),
   timerStop: () => invoke<TimeEntry | null>("timer_stop"),
+  /** Counts over local days [from, to), at most 400 days. */
+  stats: (from: string, to: string) => invoke<Stats>("stats", { from, to }),
   timeEntries: (from: string, to: string) => invoke<TimeEntry[]>("time_entries", { from, to }),
   timeEntryAdd: (input: TimeEntryInput) => invoke<TimeEntry>("time_entry_add", { input }),
   timeEntryUpdate: (id: string, input: TimeEntryInput) => invoke<TimeEntry>("time_entry_update", { id, input }),
