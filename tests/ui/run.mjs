@@ -946,6 +946,89 @@ test("A task's or habit's goal is chosen in its dialog", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("Notes show Markdown safely, open links outside and tick checklists", async () => {
+  const { page, errors } = await open();
+  const dialogs = [];
+  page.on("dialog", (d) => { dialogs.push(d.message()); d.dismiss(); });
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  const rows = page.locator(".note-row");
+  assert((await rows.first().innerText()).includes("Packing list"), "pinned first");
+  await rows.first().locator(".note-row-body").click();
+  await page.getByRole("heading", { name: "Packing list", level: 1 }).waitFor();
+  await page.locator(".markdown strong", { hasText: "spring race" }).waitFor();
+  // Raw HTML in a note stays text.
+  assert((await page.locator(".markdown img").count()) === 0, "no img element");
+  await page.getByText("<img src=x onerror=alert(1)>").waitFor();
+  await page.getByRole("link", { name: "the route" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "open_link"));
+  assert((await calls(page, "open_link"))[0].args.url === "https://example.com/route", "the link's address");
+  await page.getByRole("checkbox", { name: "Running shoes" }).check();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "note_update"));
+  const [u] = await calls(page, "note_update");
+  assert(u.args.input.body.includes("- [x] Running shoes") && u.args.input.body.includes("- [x] Bib"), u.args.input.body);
+  await page.getByText("About").getByRole("button", { name: "Run a 10k" }).click();
+  await page.getByRole("heading", { name: "Run a 10k" }).waitFor();
+  await page.getByRole("region", { name: "Notes" }).getByText("Packing list").waitFor();
+  assert(dialogs.length === 0 && errors.length === 0, [...dialogs, ...errors].join("; "));
+});
+
+test("A note is saved as it's written and found by search", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.getByRole("button", { name: "New note" }).click();
+  const body = page.getByRole("textbox", { name: "Note", exact: true });
+  await body.waitFor();
+  await body.fill("# Groceries\n- [ ] milk\n- [ ] bread");
+  await page.getByText("Saved").waitFor();
+  const [c] = await calls(page, "note_create");
+  assert(c.args.input.body === "", "starts empty");
+  const ups = await calls(page, "note_update");
+  assert(ups.at(-1).args.input.body.endsWith("- [ ] bread"), JSON.stringify(ups.at(-1).args));
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("heading", { name: "Groceries", level: 1 }).waitFor();
+  await page.getByRole("checkbox", { name: "milk" }).waitFor();
+  await page.getByRole("button", { name: "Back to notes" }).click();
+  await page.getByLabel("Search notes").fill("milk");
+  await page.waitForFunction(() => document.querySelectorAll(".note-row").length === 1);
+  assert((await page.locator(".note-row").innerText()).includes("Groceries"), "found");
+  // The app's search finds notes too.
+  await page.getByRole("searchbox", { name: "Search tasks and events" }).fill("milk");
+  await page.getByRole("searchbox", { name: "Search tasks and events" }).press("Enter");
+  await page.getByRole("heading", { name: "Notes" }).waitFor();
+  await page.locator(".note-row", { hasText: "Groceries" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("An empty new note isn't kept, and a note can be deleted with undo", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.getByRole("button", { name: "New note" }).click();
+  await page.getByRole("textbox", { name: "Note", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("heading", { name: "Notes" }).waitFor();
+  assert((await calls(page, "note_delete")).length === 1, "the empty note is removed");
+  await page.locator(".note-row-body", { hasText: "Book ideas" }).click();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByText('Deleted "Book ideas".').waitFor();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.locator(".note-row", { hasText: "Book ideas" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A goal's page lists its notes and starts new ones about it", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.locator(".goal-card-body").first().click();
+  const notes = page.getByRole("region", { name: "Notes" });
+  await notes.getByText("Packing list").waitFor();
+  await notes.getByRole("button", { name: "New note" }).click();
+  await page.getByRole("textbox", { name: "Note", exact: true }).waitFor();
+  const [c] = await calls(page, "note_create");
+  assert(c.args.input.goal_id === "g1", JSON.stringify(c.args));
+  assert((await page.getByLabel("About").inputValue()) === "g1", "shows its goal");
+  assert(errors.length === 0, errors.join("; "));
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
@@ -981,6 +1064,15 @@ for (const scheme of ["light", "dark"]) {
     await page.locator(".goal-card-body").first().click();
     await page.getByRole("region", { name: "Milestones" }).waitFor();
     await check("goal");
+    await page.getByRole("button", { name: "Notes", exact: true }).click();
+    await page.locator(".note-row").first().waitFor();
+    await check("notes");
+    await page.locator(".note-row-body").first().click();
+    await page.locator(".markdown").waitFor();
+    await check("note");
+    await page.getByRole("button", { name: "Edit" }).click();
+    await page.locator(".note-editor").waitFor();
+    await check("note editor");
     await page.getByRole("button", { name: "Time", exact: true }).click();
     await page.locator(".time-entry").first().waitFor();
     await check("time");
@@ -1018,11 +1110,14 @@ test("Any profile color keeps buttons and tags readable", async () => {
       const { page } = await open([], { colorScheme: scheme }, "synced", c);
       await page.getByRole("button", { name: "Calendar" }).click();
       const button = await ratio(page, "button.primary", "own");
+      await page.locator("button.primary").first().hover();
+      const hovered = await ratio(page, "button.primary", "own");
+      await page.mouse.move(0, 0);
       const today = await ratio(page, ".cell.today .daynum", "own");
       // A tag chip: the accent as text on the page.
       await page.evaluate(() => { const t = document.createElement("span"); t.className = "chip tag probe"; t.textContent = "#x"; document.querySelector("main").append(t); });
       const tag = await ratio(page, ".chip.tag.probe", "page");
-      for (const [what, r] of [["button", button], ["today", today], ["tag", tag]]) {
+      for (const [what, r] of [["button", button], ["hovered button", hovered], ["today", today], ["tag", tag]]) {
         if (r < 4.5) bad.push(`${scheme} ${c} ${what} ${r.toFixed(2)}`);
       }
       await page.close();
@@ -1072,6 +1167,16 @@ test("On a phone every control is big enough to tap", async () => {
   await page.locator(".goal-card-body").first().click();
   await page.getByRole("region", { name: "Milestones" }).waitFor();
   problems.push(...await small("goal"));
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.locator(".note-row").first().waitFor();
+  problems.push(...await small("notes"));
+  await page.locator(".note-row-body").first().click();
+  await page.locator(".markdown").waitFor();
+  problems.push(...await small("note"));
+  await page.getByRole("button", { name: "Edit" }).click();
+  await page.locator(".note-editor").waitFor();
+  problems.push(...await small("note editor"));
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Time", exact: true }).click();
   await page.locator(".time-entry").first().waitFor();

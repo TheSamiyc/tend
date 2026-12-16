@@ -9,6 +9,7 @@ import { filterDialog } from "./filters";
 import { renderCalendar } from "./calendar";
 import { renderHabits } from "./habits";
 import { renderGoal, renderGoals } from "./goals";
+import { renderNote, renderNotes } from "./notes";
 import { loadRunning, renderTime, timerBar } from "./timer";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
@@ -17,7 +18,7 @@ import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDi
 
 export type View =
   | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "time" }
-  | { kind: "goals" } | { kind: "goal"; id: string }
+  | { kind: "goals" } | { kind: "goal"; id: string } | { kind: "notes" } | { kind: "note"; id: string }
   | { kind: "addon"; id: string };
 
 const state: {
@@ -318,6 +319,7 @@ function sidebar(): HTMLElement {
       nav("Calendar", v.kind === "calendar", () => go({ kind: "calendar" })),
       nav("Habits", v.kind === "habits", () => go({ kind: "habits" })),
       nav("Goals", v.kind === "goals" || v.kind === "goal", () => go({ kind: "goals" })),
+      nav("Notes", v.kind === "notes" || v.kind === "note", () => go({ kind: "notes" })),
       nav("Time", v.kind === "time", () => go({ kind: "time" })),
       nav("Reminders", false, () => {
         // On a phone, the menu closes behind it.
@@ -383,6 +385,8 @@ async function render() {
   else if (v.kind === "time") await renderTime(main);
   else if (v.kind === "goals") await renderGoals(main);
   else if (v.kind === "goal") await renderGoal(main, v.id);
+  else if (v.kind === "notes") await renderNotes(main);
+  else if (v.kind === "note") await renderNote(main, v.id);
   else if (v.kind === "tasks") await renderTasks(main, v.filter);
 }
 

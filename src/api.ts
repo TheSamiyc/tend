@@ -173,6 +173,26 @@ export interface GoalStatus {
   progress: number | null;
 }
 
+export interface Note {
+  id: string;
+  title: string;
+  /** Markdown. */
+  body: string;
+  pinned: boolean;
+  goal_id: string | null;
+  task_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NoteInput {
+  title: string;
+  body: string;
+  pinned: boolean;
+  goal_id: string | null;
+  task_id: string | null;
+}
+
 export type TimeKind = "track" | "focus" | "break";
 
 export interface TimeEntry {
@@ -393,7 +413,7 @@ export const api = {
   tasks: (listId: string | null, includeCompleted: boolean) =>
     invoke<Task[]>("tasks", { listId, includeCompleted }),
   tasksWithTag: (tag: string) => invoke<Task[]>("tasks_with_tag", { tag }),
-  search: (query: string) => invoke<{ tasks: Task[]; events: CalEvent[] }>("search", { query }),
+  search: (query: string) => invoke<{ tasks: Task[]; events: CalEvent[]; notes?: Note[] }>("search", { query }),
   tasksToday: (until: string) => invoke<Task[]>("tasks_today", { until }),
   tasksDueBetween: (from: string, to: string) => invoke<Task[]>("tasks_due_between", { from, to }),
   tasksBulkUpdate: (ids: string[], change: BulkTaskChange) => invoke<Task[]>("tasks_bulk_update", { ids, change }),
@@ -421,6 +441,15 @@ export const api = {
   milestoneRestore: (id: string) => invoke<void>("milestone_restore", { id }),
   taskSetGoal: (taskId: string, goalId: string | null) => invoke<void>("task_set_goal", { taskId, goalId }),
   habitSetGoal: (habitId: string, goalId: string | null) => invoke<void>("habit_set_goal", { habitId, goalId }),
+  notesList: (query: string | null) => invoke<Note[]>("notes_list", { query }),
+  notesAbout: (goalId: string | null, taskId: string | null) => invoke<Note[]>("notes_about", { goalId, taskId }),
+  noteGet: (id: string) => invoke<Note>("note_get", { id }),
+  noteCreate: (input: NoteInput) => invoke<Note>("note_create", { input }),
+  noteUpdate: (id: string, input: NoteInput) => invoke<Note>("note_update", { id, input }),
+  noteDelete: (id: string) => invoke<void>("note_delete", { id }),
+  noteRestore: (id: string) => invoke<void>("note_restore", { id }),
+  /** Opens an http(s) or mailto link in the system's browser or mail app. */
+  openLink: (url: string) => invoke<void>("open_link", { url }),
   timerRunning: () => invoke<TimeEntry | null>("timer_running"),
   timerStart: (input: TimerStart) => invoke<TimeEntry>("timer_start", { input }),
   timerStop: () => invoke<TimeEntry | null>("timer_stop"),

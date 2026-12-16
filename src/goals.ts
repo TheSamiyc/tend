@@ -5,6 +5,7 @@ import { attempt, closeDialogOf, dialog, field, friendlyDue, h, isOverdue, toast
 import { goals, openView, refresh } from "./main";
 import { editTask } from "./tasks";
 import { icon } from "./icons";
+import { newNote, notesList } from "./notes";
 
 let showReached = false;
 
@@ -75,7 +76,12 @@ export async function renderGoal(main: HTMLElement, id: string) {
     h("p", { class: "goal-meta" }, [p === null ? null : `${p}% there`, dueLabel(g), g.completed_at ? "Reached" : null].filter(Boolean).join(" · ") || "No target date"),
     progressBar(st),
     g.notes ? h("p", { class: "goal-notes" }, g.notes) : null);
-  main.replaceChildren(header, summary, milestonesSection(st), tasksSection(st), habitsSection(st));
+  const notes = await api.notesAbout(g.id, null);
+  const notesSection = h("section", { class: "goal-section", "aria-label": "Notes" },
+    h("h2", { class: "section-title" }, "Notes"),
+    notesList(notes, "Plans, ideas and progress notes for this goal."),
+    h("div", { class: "row" }, h("button", { type: "button", class: "ghost", onclick: () => newNote({ goal_id: g.id }) }, "New note")));
+  main.replaceChildren(header, summary, milestonesSection(st), tasksSection(st), habitsSection(st), notesSection);
 }
 
 function milestonesSection(st: GoalStatus): HTMLElement {
