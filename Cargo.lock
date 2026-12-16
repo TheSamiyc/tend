@@ -4324,7 +4324,7 @@ dependencies = [
 
 [[package]]
 name = "tend"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "android-native-keyring-store",
  "chrono",
@@ -4350,7 +4350,7 @@ dependencies = [
 
 [[package]]
 name = "tend-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -4367,7 +4367,7 @@ dependencies = [
 
 [[package]]
 name = "tend-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
