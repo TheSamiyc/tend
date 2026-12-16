@@ -170,6 +170,48 @@ fn tasks_bulk_restore(state: State<AppState>, ids: Vec<String>) -> Res<Vec<Task>
     write(&state, |s| s.bulk_restore_tasks(&ids))
 }
 
+// ---- habits ----
+
+#[tauri::command]
+fn habit_statuses(state: State<AppState>) -> Res<Vec<tend_core::HabitStatus>> {
+    state.store.lock().unwrap().habit_statuses()
+}
+
+#[tauri::command]
+fn habits_all(state: State<AppState>) -> Res<Vec<tend_core::Habit>> {
+    state.store.lock().unwrap().habits(true)
+}
+
+#[tauri::command]
+fn habit_create(state: State<AppState>, input: tend_core::HabitInput) -> Res<tend_core::Habit> {
+    write(&state, |s| s.create_habit(input))
+}
+
+#[tauri::command]
+fn habit_update(state: State<AppState>, id: String, input: tend_core::HabitInput) -> Res<tend_core::Habit> {
+    write(&state, |s| s.update_habit(&id, input))
+}
+
+#[tauri::command]
+fn habit_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_habit(&id))
+}
+
+#[tauri::command]
+fn habit_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_habit(&id))
+}
+
+#[tauri::command]
+fn habit_log(state: State<AppState>, id: String, date: String, value: Option<f64>) -> Res<tend_core::HabitDay> {
+    write(&state, |s| s.log_habit(&id, &date, value))
+}
+
+#[tauri::command]
+fn habit_days(state: State<AppState>, id: String, from: String, to: String) -> Res<Vec<tend_core::HabitDay>> {
+    state.store.lock().unwrap().habit_days(&id, &from, &to)
+}
+
 #[tauri::command]
 fn templates(state: State<AppState>) -> Res<Vec<Template>> {
     state.store.lock().unwrap().templates()
@@ -745,6 +787,14 @@ pub fn run() {
             settings_set,
             notification_test,
             reminder_defaults,
+            habit_statuses,
+            habits_all,
+            habit_create,
+            habit_update,
+            habit_delete,
+            habit_restore,
+            habit_log,
+            habit_days,
             reminders_recent,
             reminder_snooze,
             reminder_dismiss,

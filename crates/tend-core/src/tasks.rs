@@ -494,6 +494,9 @@ impl Store {
     pub(crate) fn complete_task_inner(&self, id: &str) -> Result<Task> {
         let t = self.task(id)?;
         let now = now_stamp();
+        if t.completed_at.is_none() {
+            self.record_completion(&t, &now)?;
+        }
         if let (Some(rule), Some(due)) = (&t.rrule, &t.due) {
             let due_dt = parse(due)?;
             // Skip past dates so an overdue daily task lands on today or later.
@@ -524,15 +527,89 @@ impl Store {
     }
 
     pub fn reopen_task(&self, id: &str) -> Result<Task> {
-        self.conn
-            .execute("UPDATE tasks SET completed_at = NULL, updated_at = ?2 WHERE id = ?1", params![id, now_stamp()])?;
+        let now = now_stamp();
+        let was_done = self.task(id)?.completed_at.is_some();
+        self.conn.execute("UPDATE tasks SET completed_at = NULL, updated_at = ?2 WHERE id = ?1", params![id, now])?;
+        if was_done {
+            // It wasn't done after all: take back its latest completion.
+            self.conn.execute(
+                "UPDATE completions SET deleted = 1, updated_at = ?2 WHERE id = \
+                 (SELECT id FROM completions WHERE task_id = ?1 AND deleted = 0 ORDER BY at DESC, rowid DESC LIMIT 1)",
+                params![id, now],
+            )?;
+        }
         self.task(id)
     }
+
+    /// Note that `t` was completed now, for history and analytics. `at` is
+    /// local wall-clock time, so a day's completions are that day's here.
+    fn record_completion(&self, t: &Task, stamp: &str) -> Result<()> {
+        let at = format(chrono::Local::now().naive_local(), false);
+        self.conn.execute(
+            "INSERT INTO completions (id, task_id, title, due, at, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![uuid::Uuid::new_v4().to_string(), t.id, t.title, t.due, at, stamp],
+        )?;
+        Ok(())
+    }
+
+    /// Tasks completed in `[from, to)` (local times), oldest first.
+    pub fn completions_between(&self, from: &str, to: &str) -> Result<Vec<Completion>> {
+        let from = format(parse(from)?, false);
+        let to = format(parse(to)?, false);
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, task_id, title, due, at FROM completions \
+             WHERE deleted = 0 AND at >= ?1 AND at < ?2 ORDER BY at, rowid",
+        )?;
+        let rows = st.query_map(params![from, to], |r| {
+            Ok(Completion { id: r.get(0)?, task_id: r.get(1)?, title: r.get(2)?, due: r.get(3)?, at: r.get(4)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// A task completed once: a repeating task has one per occurrence.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Completion {
+    pub id: String,
+    pub task_id: String,
+    /// The task's title when it was completed.
+    pub title: String,
+    /// The due date it was completed for, if any.
+    pub due: Option<String>,
+    /// When, local time.
+    pub at: String,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completions_are_recorded_and_taken_back() {
+        let s = Store::open_in_memory().unwrap();
+        let once = s.create_task(input("Post letter")).unwrap();
+        let daily = s
+            .create_task(TaskInput {
+                due: Some("2026-12-14".into()),
+                rrule: Some("FREQ=DAILY".into()),
+                ..input("Stretch")
+            })
+            .unwrap();
+        s.complete_task(&daily.id).unwrap();
+        s.complete_task(&daily.id).unwrap();
+        s.complete_task(&once.id).unwrap();
+        s.complete_task(&once.id).unwrap(); // already done: not counted twice
+        let all = s.completions_between("2000-01-01", "2100-01-01").unwrap();
+        let titles: Vec<_> = all.iter().map(|c| (c.title.as_str(), c.due.as_deref())).collect();
+        assert_eq!(titles[0], ("Stretch", Some("2026-12-14")));
+        assert_eq!(titles.len(), 3);
+        assert_eq!(titles[2], ("Post letter", None));
+        s.reopen_task(&once.id).unwrap();
+        s.reopen_task(&once.id).unwrap(); // not done: nothing to take back
+        let left = s.completions_between("2000-01-01", "2100-01-01").unwrap();
+        assert_eq!(left.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), vec!["Stretch", "Stretch"]);
+    }
 
     fn input(title: &str) -> TaskInput {
         TaskInput { title: title.into(), ..Default::default() }

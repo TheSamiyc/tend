@@ -8,6 +8,32 @@
     id, name, color: window.__profileColor ?? "#6b8afd", sync, sync_folder: sync === "synced" ? "C:/Drive/tend-home" : null,
     claude_access: false, notify: true, sync_id: null, last_synced: null, addons: {},
   });
+  const daysBack = (n) => {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const scheduledOn = (habit, date) => {
+    const byday = /BYDAY=([A-Z,]+)/.exec(habit.rrule)?.[1].split(",");
+    if (!byday) return true;
+    const [y, mo, d] = date.split("-").map(Number);
+    return byday.includes(["SU", "MO", "TU", "WE", "TH", "FR", "SA"][new Date(y, mo - 1, d).getDay()]);
+  };
+  const dayOf = (x, date) => {
+    const value = x.values[date] ?? null;
+    return { date, scheduled: scheduledOn(x.habit, date), value, done: value !== null && value >= x.habit.target };
+  };
+  const habitStatus = (x) => {
+    const week = [6, 5, 4, 3, 2, 1, 0].map((n) => dayOf(x, daysBack(n)));
+    let streak = 0;
+    for (const d of [...week].reverse()) {
+      if (d.done) streak++;
+      else if (d.scheduled && d.date !== ymd) break;
+    }
+    return { habit: x.habit, today: week[6], streak, best_streak: Math.max(streak, x.best ?? 0), week, rate_30: x.rate ?? null };
+  };
+  const habit = (id, name, kind, target, unit, rrule) => ({
+    id, name, kind, target, unit, color: null, remind_at: null, archived: false, rrule, created_at: "x",
+  });
   const db = {
     profiles: { active: "p1", profiles: [profile("p1", "Home", window.__homeSync ?? "synced"), profile("p2", "Work", "local")] },
     tasks: [{
@@ -19,6 +45,11 @@
     }],
     filters: [],
     templates: [],
+    habits: window.__noHabits ? [] : [
+      { habit: habit("h1", "Drink water", "count", 8, "glasses", "FREQ=DAILY"), values: { [daysBack(1)]: 8, [daysBack(2)]: 8, [ymd]: 3 }, best: 5, rate: 0.6 },
+      { habit: habit("h2", "Stretch", "check", 1, "", "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"), values: {} },
+      { habit: { ...habit("h3", "Old habit", "check", 1, "", "FREQ=DAILY"), archived: true }, values: {} },
+    ],
     // Shown in the Reminders list until snoozed or put away.
     reminders: window.__noReminders ? [] : [
       { key: `task:t1:${ymd}`, title: "Water plants", body: "Due today", at: `${ymd}T09:00`, kind: "task", item_id: "t1", item_when: ymd },
@@ -132,6 +163,27 @@
     event_create: ({ input }) => ({ id: "new", ...input }),
     event_cancel_occurrence: ({ seriesId, start }) => ({ id: `${seriesId}:${start}`, created: true }),
     event_undo_cancel_occurrence: () => null,
+    // Habits: "Drink water" (a count, every day) and "Stretch" (a check, on
+    // weekdays), unless a test sets window.__noHabits. Values by date.
+    habit_statuses: () => db.habits.filter((x) => !x.habit.archived).map(habitStatus),
+    habits_all: () => db.habits.map((x) => x.habit),
+    habit_create: ({ input }) => {
+      const habit = { id: `h${db.habits.length + 1}`, ...input, target: input.kind === "check" ? 1 : input.target, rrule: input.rrule ?? "FREQ=DAILY", created_at: "x" };
+      db.habits.push({ habit, values: {} });
+      return habit;
+    },
+    habit_update: ({ id, input }) => {
+      const x = db.habits.find((y) => y.habit.id === id);
+      Object.assign(x.habit, input, { target: input.kind === "check" ? 1 : input.target, rrule: input.rrule ?? x.habit.rrule });
+      return x.habit;
+    },
+    habit_delete: ({ id }) => { db.habits = db.habits.filter((x) => x.habit.id !== id); return null; },
+    habit_restore: () => null,
+    habit_log: ({ id, date, value }) => {
+      const x = db.habits.find((y) => y.habit.id === id);
+      if (value === null) delete x.values[date]; else x.values[date] = x.habit.kind === "check" ? (value > 0 ? 1 : 0) : value;
+      return dayOf(x, date);
+    },
     // Records how many addon frames were still running when the switch happened.
     profile_switch: () => { window.__framesAtSwitch = document.querySelectorAll("#addon-host iframe").length; return db.profiles; },
   };
