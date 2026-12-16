@@ -60,6 +60,10 @@
     }],
     filters: [],
     templates: [],
+    notes: window.__noNotes ? [] : [
+      { id: "n1", title: "Packing list", body: "# Packing list\n\nFor the **spring race**, see [the route](https://example.com/route).\n\n- [ ] Running shoes\n- [x] Bib\n\n<img src=x onerror=alert(1)>", pinned: true, goal_id: "g1", task_id: null, created_at: "x", updated_at: new Date().toISOString() },
+      { id: "n2", title: "Book ideas", body: "Something about gardens", pinned: false, goal_id: null, task_id: null, created_at: "x", updated_at: "2026-11-02T10:00:00.000Z" },
+    ],
     // "Run a 10k" with a milestone done of two and "Water plants" linked.
     goals: window.__noGoals ? [] : [{
       goal: { id: "g1", title: "Run a 10k", notes: "For the spring race.", due: "2027-04-01", color: null, completed_at: null, archived: false, created_at: "x" },
@@ -113,6 +117,7 @@
       completed_at: null, tags: [], created_at: "x", start: `${ymd}T14:00`, deadline: null, estimate_minutes: 90,
     }],
     search: ({ query }) => ({
+      notes: db.notes.filter((n) => !n.deleted && (n.title + n.body).toLowerCase().includes(query.toLowerCase())),
       tasks: db.tasks.filter((t) => t.title.toLowerCase().includes(query.toLowerCase())),
       events: query.toLowerCase().includes("dentist")
         ? [{ id: "e9", title: "Dentist", notes: "", location: "Main St", start: "2026-12-20T10:00", end: null, all_day: false, rrule: null, ics_uid: null }]
@@ -257,6 +262,23 @@
     milestone_restore: ({ id }) => { db.goals.flatMap((x) => x.milestones).find((m) => m.id === id).deleted = false; return null; },
     task_set_goal: ({ taskId, goalId }) => { db.tasks.find((t) => t.id === taskId).goal_id = goalId; return null; },
     habit_set_goal: ({ habitId, goalId }) => { db.habits.find((x) => x.habit.id === habitId).habit.goal_id = goalId; return null; },
+    notes_list: ({ query }) => db.notes.filter((n) => !n.deleted && (!query || query.toLowerCase().split(/\s+/)
+      .every((w) => (n.title + " " + n.body).toLowerCase().includes(w)))).sort((a, b) => b.pinned - a.pinned || b.updated_at.localeCompare(a.updated_at)),
+    notes_about: ({ goalId, taskId }) => db.notes.filter((n) => !n.deleted && ((goalId && n.goal_id === goalId) || (taskId && n.task_id === taskId))),
+    note_get: ({ id }) => { const n = db.notes.find((x) => x.id === id && !x.deleted); if (!n) throw "not found: note"; return { ...n }; },
+    note_create: ({ input }) => {
+      const n = { id: `n${db.notes.length + 1}`, ...input, title: input.title.trim() || input.body.split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "") || "Untitled", created_at: "x", updated_at: new Date().toISOString() };
+      db.notes.push(n);
+      return { ...n };
+    },
+    note_update: ({ id, input }) => {
+      const n = db.notes.find((x) => x.id === id);
+      Object.assign(n, input, { title: input.title.trim() || input.body.split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "") || "Untitled", updated_at: new Date().toISOString() });
+      return { ...n };
+    },
+    note_delete: ({ id }) => { db.notes.find((x) => x.id === id).deleted = true; return null; },
+    note_restore: ({ id }) => { db.notes.find((x) => x.id === id).deleted = false; return null; },
+    open_link: () => null,
     timer_running: () => { const e = runningEntry(); return e ? withSeconds(e) : null; },
     timer_start: ({ input }) => {
       const now = iso(new Date());

@@ -64,6 +64,8 @@ export interface AccentColors {
   fill: string;
   /** Text on `fill`. */
   onFill: string;
+  /** `fill` under the pointer: moved away from `onFill`, so it reads at least as well. */
+  hover: string;
   /** The accent as text (tags, links, focus rings) on the background. */
   text: string;
 }
@@ -78,7 +80,8 @@ export function accentColors(accent: Rgb, bg: Rgb, text: Rgb): AccentColors {
     if (luminance(accent) > 0.4 && contrast(DARK, accent) >= AA) onFill = DARK;
     else fill = nudge(accent, [0, 0, 0], WHITE);
   }
-  return { fill: hex(fill), onFill: hex(onFill), text: hex(nudge(accent, text, bg)) };
+  const hover = mix(fill, onFill === WHITE ? [0, 0, 0] : WHITE, 0.12);
+  return { fill: hex(fill), onFill: hex(onFill), hover: hex(hover), text: hex(nudge(accent, text, bg)) };
 }
 
 /** A CSS color as the browser resolves it, e.g. `var(--bg)`. */
@@ -103,5 +106,6 @@ export function applyAccent(color: string) {
   const c = accentColors(accent, bg, text);
   root.setProperty("--accent-fill", c.fill);
   root.setProperty("--on-accent", c.onFill);
+  root.setProperty("--accent-hover", c.hover);
   root.setProperty("--accent-text", c.text);
 }

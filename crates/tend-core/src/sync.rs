@@ -574,7 +574,7 @@ impl Store {
     pub fn sync_conflicts(&self, limit: usize) -> Result<Vec<SyncConflict>> {
         let mut st = self.conn.prepare(
             "SELECT c.at, c.tbl, c.item, c.field, c.kept, c.lost, \
-                    COALESCE(t.title, e.title, l.name, h.name, tt.title, g.title, '') \
+                    COALESCE(t.title, e.title, l.name, h.name, tt.title, g.title, n.title, '') \
              FROM sync_conflicts c \
              LEFT JOIN tasks t ON c.tbl = 'tasks' AND t.id = c.item \
              LEFT JOIN events e ON c.tbl = 'events' AND e.id = c.item \
@@ -582,6 +582,7 @@ impl Store {
              LEFT JOIN habits h ON h.id = CASE c.tbl WHEN 'habits' THEN c.item \
                  WHEN 'habit_entries' THEN substr(c.item, 1, instr(c.item, ':') - 1) END \
              LEFT JOIN time_entries te ON c.tbl = 'time_entries' AND te.id = c.item \
+             LEFT JOIN notes n ON c.tbl = 'notes' AND n.id = c.item \
              LEFT JOIN goal_milestones gm ON c.tbl = 'goal_milestones' AND gm.id = c.item \
              LEFT JOIN goals g ON g.id = CASE c.tbl WHEN 'goals' THEN c.item WHEN 'goal_milestones' THEN gm.goal_id END \
              LEFT JOIN tasks tt ON tt.id = te.task_id \
@@ -673,6 +674,8 @@ impl Store {
         }
         let own = device_file(folder, device_id);
         let conflicts_before: i64 = self.conn.query_row("SELECT COUNT(*) FROM sync_conflicts", [], |r| r.get(0))?;
+        let conflicts_seen: i64 =
+            self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) FROM sync_conflicts", [], |r| r.get(0))?;
         let mine = self.immediate(|| {
             let mut shadow = self.load_shadow()?;
             self.refresh_shadow(&mut shadow, device_id)?;
@@ -697,7 +700,7 @@ impl Store {
                     params![s.device_id, s.device_name, s.written_at, now, s.format, fp],
                 )?;
             }
-            if self.repair_subtasks()? + self.repair_timers()? > 0 {
+            if self.repair_subtasks()? + self.repair_timers()? + self.rescue_note_conflicts(conflicts_seen)? > 0 {
                 self.refresh_shadow(&mut shadow, device_id)?;
             }
             self.conn.execute(
@@ -1060,6 +1063,28 @@ mod tests {
             assert!(st.milestones[0].done_at.is_some());
             assert_eq!(st.tasks[0].title, "Buy running shoes");
             assert_eq!(st.progress, Some(0.5));
+        }
+    }
+
+    #[test]
+    fn a_note_changed_on_two_devices_keeps_both_versions() {
+        let (_d, folder, key, a, b) = pair();
+        let n = a
+            .create_note(crate::NoteInput { title: "Packing".into(), body: "socks".into(), ..Default::default() })
+            .unwrap();
+        round(&folder, &key, &a, &b);
+        let edit = |body: &str| crate::NoteInput { title: "Packing".into(), body: body.into(), ..Default::default() };
+        a.update_note(&n.id, edit("socks\nboots")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.update_note(&n.id, edit("socks\ncharger")).unwrap();
+        round(&folder, &key, &a, &b);
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            let all = s.notes(None, 10).unwrap();
+            assert_eq!(all.len(), 2, "the losing edit is kept once, on both devices: {all:?}");
+            assert_eq!(s.note(&n.id).unwrap().body, "socks\ncharger", "the later edit wins");
+            let copy = all.iter().find(|x| x.id != n.id).unwrap();
+            assert_eq!((copy.title.as_str(), copy.body.as_str()), ("Packing (other version)", "socks\nboots"));
         }
     }
 

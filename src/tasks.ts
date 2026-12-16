@@ -1,4 +1,4 @@
-import { api, BulkTaskChange, CalEvent, emptyQuery, Task, TaskQuery, TaskSort, taskToInput } from "./api";
+import { api, BulkTaskChange, CalEvent, Note, emptyQuery, Task, TaskQuery, TaskSort, taskToInput } from "./api";
 import {
   addDays, attempt, closeDialogOf, confirmDialog, dialog, field, formatDuration, friendlyDue, h, isOverdue, parseDuration,
   repeatLabel, repeatSelect, startOfDay, toast, ymd,
@@ -10,6 +10,7 @@ import { editEvent } from "./calendar";
 import { reminderField } from "./reminders";
 import { taskTimerButton } from "./timer";
 import { goalField, saveGoalChoice } from "./goals";
+import { notesList } from "./notes";
 
 /** Open an event found by search: the whole event, or series. */
 function openEvent(e: CalEvent) {
@@ -69,7 +70,7 @@ export function parseQuickAdd(text: string): { title: string; tags: string[]; pr
   return { title: words.join(" "), tags, priority, due };
 }
 
-async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[]; events?: CalEvent[] }> {
+async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[]; events?: CalEvent[]; notes?: Note[] }> {
   const today = startOfDay(new Date());
   switch (filter.kind) {
     case "today": {
@@ -99,7 +100,7 @@ async function load(filter: TaskFilter): Promise<{ title: string; tasks: Task[];
     }
     case "search": {
       const r = await api.search(filter.query);
-      return { title: `Search: ${filter.query}`, tasks: r.tasks, events: r.events };
+      return { title: `Search: ${filter.query}`, tasks: r.tasks, events: r.events, notes: r.notes ?? [] };
     }
   }
 }
@@ -362,7 +363,7 @@ async function bulkDialog(count: number): Promise<BulkTaskChange | null> {
 export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
   const viewKey = JSON.stringify(filter);
   if (selection && selectionView !== viewKey) selection = null;
-  const { title, tasks, events } = await load(filter);
+  const { title, tasks, events, notes } = await load(filter);
   const byParent = new Map<string, Task[]>();
   for (const t of tasks) if (t.parent_id) byParent.set(t.parent_id, [...(byParent.get(t.parent_id) ?? []), t]);
   const ids = new Set(tasks.map((t) => t.id));
@@ -447,6 +448,7 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
 
   const searching = filter.kind === "search";
   const found = events ?? [];
+  const foundNotes = notes ?? [];
   main.replaceChildren(
     header,
     // A new task wouldn't necessarily match a search or filter, so they have no quick-add.
@@ -454,7 +456,7 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
     roots.length
       ? h("ul", { class: "task-list" }, ...roots.map((t) => taskRow(t, byParent.get(t.id) ?? [])))
       : h("p", { class: "empty" },
-          searching ? (found.length ? "No tasks match." : "Nothing matches.")
+          searching ? (found.length || foundNotes.length ? "No tasks match." : "Nothing matches.")
           : filter.kind === "today" ? "Nothing due today." : "No tasks here yet."),
     searching && found.length ? h("h2", { class: "section-title" }, "Events") : "",
     searching && found.length
@@ -467,6 +469,8 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
                 e.rrule ? h("span", { class: "chip" }, "↻ " + repeatLabel(e.rrule)) : null,
                 e.location ? h("span", { class: "chip" }, e.location) : null))))))
       : "",
+    searching && foundNotes.length ? h("h2", { class: "section-title" }, "Notes") : "",
+    searching && foundNotes.length ? notesList(foundNotes, "") : "",
     selection ? bulkBar(tasks) : "",
   );
   if (refocusQuickAdd) {

@@ -297,6 +297,53 @@ fn habit_set_goal(state: State<AppState>, habit_id: String, goal_id: Option<Stri
     write(&state, |s| s.set_habit_goal(&habit_id, goal_id.as_deref()))
 }
 
+/// Opens a web or mail link from a note in the system's browser or mail app.
+/// Nothing else (no files, no custom schemes).
+#[tauri::command]
+fn open_link(app: tauri::AppHandle, url: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let lower = url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")) {
+        return Err(tend_core::Error::Invalid("only web and mail links open".into()));
+    }
+    app.opener().open_url(url.trim(), None::<&str>).map_err(|e| tend_core::Error::Invalid(e.to_string()))
+}
+
+#[tauri::command]
+fn notes_list(state: State<AppState>, query: Option<String>) -> Res<Vec<tend_core::Note>> {
+    state.store.lock().unwrap().notes(query.as_deref(), 500)
+}
+
+#[tauri::command]
+fn notes_about(state: State<AppState>, goal_id: Option<String>, task_id: Option<String>) -> Res<Vec<tend_core::Note>> {
+    state.store.lock().unwrap().notes_about(goal_id.as_deref(), task_id.as_deref())
+}
+
+#[tauri::command]
+fn note_get(state: State<AppState>, id: String) -> Res<tend_core::Note> {
+    state.store.lock().unwrap().note(&id)
+}
+
+#[tauri::command]
+fn note_create(state: State<AppState>, input: tend_core::NoteInput) -> Res<tend_core::Note> {
+    write(&state, |s| s.create_note(input))
+}
+
+#[tauri::command]
+fn note_update(state: State<AppState>, id: String, input: tend_core::NoteInput) -> Res<tend_core::Note> {
+    write(&state, |s| s.update_note(&id, input))
+}
+
+#[tauri::command]
+fn note_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_note(&id))
+}
+
+#[tauri::command]
+fn note_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_note(&id))
+}
+
 #[tauri::command]
 fn timer_running(state: State<AppState>) -> Res<Option<tend_core::TimeEntry>> {
     state.store.lock().unwrap().running_timer()
@@ -808,11 +855,7 @@ pub fn run() {
     }
     let (sync_tx, sync_rx) = std::sync::mpsc::channel();
     let (remind_tx, remind_rx) = std::sync::mpsc::channel();
-    #[cfg(mobile)]
-    {
-        // Opens the new APK's download for updates.
-        builder = builder.plugin(tauri_plugin_opener::init());
-    }
+    builder = builder.plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "android")]
     {
         builder = builder.plugin(android_sync::init()).plugin(android_alarms::init());
@@ -944,6 +987,14 @@ pub fn run() {
             milestone_restore,
             task_set_goal,
             habit_set_goal,
+            open_link,
+            notes_list,
+            notes_about,
+            note_get,
+            note_create,
+            note_update,
+            note_delete,
+            note_restore,
             timer_running,
             timer_start,
             timer_stop,

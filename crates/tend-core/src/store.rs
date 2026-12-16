@@ -285,6 +285,22 @@ ALTER TABLE tasks ADD COLUMN goal_id TEXT;
 ALTER TABLE habits ADD COLUMN goal_id TEXT;
 CREATE INDEX tasks_goal ON tasks(goal_id);
 "#,
+    r#"
+-- Notes: Markdown, optionally about a goal or a task.
+CREATE TABLE notes (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    goal_id TEXT,
+    task_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX notes_goal ON notes(goal_id);
+CREATE INDEX notes_task ON notes(task_id);
+"#,
 ];
 
 impl Store {

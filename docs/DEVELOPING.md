@@ -145,6 +145,22 @@ count (they never finish). With no parts, progress is `None`. Deleting a goal
 soft-deletes it and leaves its tasks and habits alone, still pointing at it,
 so restoring it brings the links back.
 
+### Notes
+
+A note (`notes`) is a title and a Markdown body (at most 512 KB), optionally
+about a goal or a task. With no title, the first line is used, or "Untitled".
+`src/markdown.ts` renders a small Markdown subset (headings, lists,
+checklists, quotes, code, links, bold, italic) by building DOM nodes, never
+through `innerHTML`, so HTML in a note shows as text. Links open outside the
+app through the `open_link` command, which allows only `http`, `https` and
+`mailto`. Ticking a checklist box rewrites that one line of the body.
+
+Notes merge per field like everything else, so if two devices change the same
+note's body before syncing, one body wins. After a merge, sync calls
+`rescue_note_conflicts`, which saves each losing body as a new note
+"<title> (other version)". Its id is built from the note and the losing
+stamp, so every device makes the same single copy.
+
 ### Time tracking and focus
 
 Timers, typed-in time, focus sessions and their breaks are all rows in
@@ -284,7 +300,8 @@ Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filt
 `create_event`, `update_event`, `delete_event`, `search`, `list_habits`,
 `log_habit`, `create_habit`, `get_timer`, `start_timer`, `stop_timer`,
 `list_time_entries`, `log_time`, `list_goals`, `create_goal`,
-`link_to_goal`, `complete_milestone`. Every tool takes an optional
+`link_to_goal`, `complete_milestone`, `list_notes`, `read_note`,
+`create_note`, `update_note` (replace or append). Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.
 
 Only profiles with "Let Claude see this profile" are visible; others act as
