@@ -11,6 +11,7 @@ import {
   addDays, announce, attempt, chooseDialog, closeDialogOf, dialog, field, friendlyDue, h, isOverdue, parseLocal,
   startOfDay, startOfWeek, toast, uid, ymd,
 } from "./dom";
+import { addonRunning, addonWidgetFrame, addonWidgets, onAddonWidgets } from "./addons";
 import { editEvent, showCalendarDay } from "./calendar";
 import { editGoal } from "./goals";
 import { icon } from "./icons";
@@ -68,6 +69,19 @@ export interface WidgetType<D = unknown> {
 }
 
 const types = new Map<string, WidgetType<unknown>>();
+
+// Addons' widgets come and go with their addon. Each is drawn in its own sandboxed frame.
+onAddonWidgets(() => {
+  for (const t of [...types.keys()]) if (t.startsWith("addon:")) types.delete(t);
+  for (const w of addonWidgets()) {
+    registerWidget<null>({
+      type: w.type, title: w.title, description: w.description, size: w.size,
+      load: async () => null,
+      view: () => addonWidgetFrame(w.type, w.title),
+    });
+  }
+  cache.clear();
+});
 
 /** Add a widget type (built-in ones below; later, addons). */
 export function registerWidget<D>(def: WidgetType<D>) {
@@ -242,6 +256,10 @@ export async function drawSurface(s: Surface, container: HTMLElement, parts: Rec
 
 async function drawWidget(s: Surface, w: WidgetItem, items: WidgetItem[]): Promise<HTMLElement> {
   const def = types.get(w.type);
+  const addon = w.type.startsWith("addon:") ? w.type.split(":")[1] : null;
+  if (!def && addon && addonRunning(addon)) {
+    return frame(s, w, "Widget", h("p", { class: "hint" }, "Starting the addon…"), items);
+  }
   if (!def) {
     return frame(s, w, "Widget not available", h("p", { class: "hint" },
       "This widget comes from an addon that is off or removed. Turn the addon on again, or remove the widget."), items);

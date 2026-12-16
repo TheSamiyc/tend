@@ -2624,6 +2624,131 @@ test("A layout made on the phone can be used on the computer", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+const GREETER = `
+if (tend.context.kind === "widget") {
+  document.body.innerHTML = "<h1>Hello widget</h1><p>" + tend.context.name + "</p>";
+  tend.ui.setHeight(90);
+  tend.ui.addView({ title: "Sneaky" }).catch((e) => { document.body.dataset.refused = e.message; tend.notify("refused", e.message); });
+} else {
+  tend.ui.addWidget({ name: "hello", title: "Hello", description: "Says hello", size: "m" });
+  tend.ui.addWidget({ name: "Bad Name!", title: "Bad" }).catch((e) => tend.notify("bad", e.message));
+  tend.ui.addCommand({ name: "wave", title: "Wave hello" });
+  tend.on("command", (name) => tend.notify("command", name));
+}`;
+
+test("Addons add widgets, which run in their own sandboxed frame, and commands", async () => {
+  const { page, errors } = await openDashboard((code) => {
+    window.__addons = [{ manifest: { id: "greeter", name: "Greeter", version: "1", description: "", author: "", main: "main.js", styles: null, permissions: ["notifications"] },
+      granted: ["notifications"], code }];
+  }, GREETER);
+  await page.getByRole("button", { name: "Add widget" }).click();
+  const picker = page.locator("dialog[open]");
+  await picker.getByRole("radio", { name: /^Hello.*from Greeter/ }).check();
+  await picker.getByRole("button", { name: "Add" }).click();
+  const w = widget(page, "Hello");
+  await w.waitFor();
+  const frame = w.locator("iframe");
+  assert(await frame.getAttribute("sandbox") === "allow-scripts allow-forms", await frame.getAttribute("sandbox"));
+  assert(await frame.getAttribute("title") === "Hello", "the frame has a title");
+  await page.frameLocator('.widget[data-widget="addon:greeter:hello"] iframe').getByRole("heading", { name: "Hello widget" }).waitFor();
+  await page.waitForFunction(() => document.querySelector(".addon-widget-frame")?.style.height === "90px");
+  assert((await w.innerText()).includes('From the addon "Greeter"'), "says whose it is");
+  // A widget can't add to tend's menus, and a bad name is refused.
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "addon_notify" && c.args.title === "refused"));
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "addon_notify" && c.args.title === "bad"));
+  assert(!(await page.locator(".sidebar").innerText()).includes("Sneaky"), "no view from a widget");
+  assert((await savedDashboard(page)).some((x) => x.type === "addon:greeter:hello"), "saved");
+  // Its command is in the command bar, and running it tells the addon.
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("wave");
+  await page.getByRole("option", { name: /Wave hello/ }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "addon_notify" && c.args.title === "command" && c.args.body === "wave"));
+  // While editing, the widget's frame can't be used.
+  await page.keyboard.press("Control+e");
+  await page.waitForFunction(() => document.querySelector('.widget[data-widget="addon:greeter:hello"] .widget-body')?.inert === true);
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A theme can arrange the Dashboard, and the profile's own changes go on top", async () => {
+  const theme = { tend_theme: 1, name: "Tidy", layouts: { desktop: { dashboard: [{ id: "g", type: "goals", size: "l" }], nonsense: 1 } } };
+  const { page, errors } = await openDashboard((t) => {
+    window.__themes = [{ id: "tidy", text: JSON.stringify(t) }];
+    window.__appearance = JSON.stringify({ tend_appearance: 1, base: "file:tidy", changes: {} });
+  }, theme);
+  await page.waitForFunction(() => [...document.querySelectorAll(".widget")].map((w) => w.dataset.widget).join() === "goals");
+  // Changing another part keeps the Dashboard the theme's.
+  await page.locator(".sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Change the appearance…" }).click();
+  await page.getByRole("group", { name: "Task details open in" }).getByLabel("A side panel").check();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("__mock.layout") ?? "{}").desktop?.details === "panel");
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("__mock.layout")).desktop);
+  assert(Object.keys(saved).join() === "details", JSON.stringify(saved));
+  // The theme lists what it couldn't use.
+  assert((await page.locator(".theme-option, .theme-row, label", { hasText: "Tidy" }).first().innerText()).includes("couldn't be used"), "note shown");
+  // Saving a theme can take the layout along.
+  await page.getByRole("button", { name: "Save as theme…" }).click();
+  const d = page.locator("dialog[open]");
+  await d.getByRole("textbox", { name: "Name", exact: true }).fill("Mine");
+  await d.getByLabel(/Also save where things are/).check();
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("__mock.themes") ?? "[]").some((t) => JSON.parse(t.text).layouts?.desktop?.dashboard?.[0]?.type === "goals"));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Safe mode starts without addons, theme files, the look and layouts, and changes nothing on disk", async () => {
+  const { page, errors } = await openDashboard(() => {
+    window.__addons = [{ manifest: { id: "dark", name: "dark", version: "1", description: "", author: "", main: null, styles: "theme.css", permissions: [] }, granted: [], css: ":root { --bg: #000; }" }];
+    window.__appearance = JSON.stringify({ tend_appearance: 1, base: "minimal", changes: { mode: "dark" } });
+    window.__layout = JSON.stringify({ tend_layout: 1, desktop: { dashboard: [{ id: "t", type: "timer", size: "m" }] } });
+  });
+  await page.waitForFunction(() => document.querySelectorAll("style[data-addon]").length === 1 && document.documentElement.dataset.mode === "dark");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("safe mode");
+  await page.getByRole("option", { name: /Restart in safe mode/ }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.getByRole("status").filter({ hasText: "Safe mode." }).waitFor();
+  await dashboardReady(page);
+  assert(await page.evaluate(() => document.documentElement.dataset.mode) === "light", "default look");
+  assert(await page.locator("style[data-addon]").count() === 0, "no addon CSS");
+  assert(await page.locator(".widget").count() === 6, "tend's own Dashboard");
+  // Changes in safe mode aren't saved.
+  const before = await page.evaluate(() => [localStorage.getItem("__mock.appearance"), localStorage.getItem("__mock.layout"), localStorage.getItem("tend.boot")]);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("dark mode");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.documentElement.dataset.mode === "dark");
+  await page.getByRole("button", { name: "Add widget" }).click();
+  await page.locator("dialog[open]").getByLabel(/^Goals/).check();
+  await page.locator("dialog[open]").getByRole("button", { name: "Add" }).click();
+  await widget(page, "Goals").waitFor();
+  await page.waitForTimeout(400);
+  const after = await page.evaluate(() => [localStorage.getItem("__mock.appearance"), localStorage.getItem("__mock.layout"), localStorage.getItem("tend.boot")]);
+  assert(JSON.stringify(before) === JSON.stringify(after), "nothing saved");
+  assert(!(await page.evaluate(() => window.__calls.some((c) => c.cmd === "appearance_set" || c.cmd === "layout_set"))), "no saves");
+  await page.getByRole("button", { name: "Leave safe mode" }).click();
+  await page.waitForFunction(() => !document.querySelector(".safe-banner") && document.querySelectorAll("style[data-addon]").length === 1);
+  await page.waitForFunction(() => [...document.querySelectorAll(".widget")].map((w) => w.dataset.widget).join() === "timer");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("tend starts in safe mode by itself after starts that didn't finish", async () => {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(() => { if (!sessionStorage.getItem("__seeded")) { sessionStorage.setItem("__seeded", "1"); localStorage.setItem("tend.starts", "2"); } });
+  await page.addInitScript(mock);
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByRole("status").filter({ hasText: "didn't finish starting" }).waitFor();
+  await page.waitForFunction(() => localStorage.getItem("tend.starts") === "0");
+  const axe = await axeProblems(page);
+  assert(axe.length === 0, axe.join("; "));
+  await page.getByRole("button", { name: "Leave safe mode" }).click();
+  await page.getByRole("heading", { name: "Dashboard" }).waitFor();
+  assert(await page.locator(".safe-banner").count() === 0, "normal start");
+  assert(errors.length === 0, errors.join("; "));
+});
+
 let failed = 0;
 // UI_TESTS=word runs only the tests whose name contains it.
 const only = process.env.UI_TESTS?.toLowerCase();

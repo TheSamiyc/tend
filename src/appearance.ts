@@ -6,7 +6,8 @@
 // Theme addons' CSS still loads after it, so it can override it as before.
 
 import { api } from "./api";
-import { onLayoutReplaced, profileLook, setProfileLook } from "./layout";
+import { onLayoutReplaced, profileLook, setProfileLook, setThemeLayouts } from "./layout";
+import { safeMode } from "./safemode";
 import { applyAccent } from "./theme";
 import {
   BUILT_IN, checkTheme, DEFAULT_THEME, layer, resolve, Resolved, shownMode, themeCss, ThemeDoc,
@@ -73,7 +74,7 @@ export const hasOwnLook = () => own !== null;
 
 /** The open profile's own look from its layout file (null: the app's). Call when layouts load. */
 export function useProfileLook(look: unknown) {
-  const next = cleanAppearance(look);
+  const next = safeMode ? null : cleanAppearance(look);
   // Undo puts the layout file back with the look it already shows: nothing to do.
   if (JSON.stringify(next) === JSON.stringify(own)) return;
   clearTimeout(saveTimer);
@@ -143,7 +144,8 @@ export async function loadAppearance() {
   }
   loadProblem = null;
   appearance = { base: DEFAULT_THEME, changes: {} };
-  if (text.trim()) {
+  // Safe mode: the default look; appearance.json is left as it is.
+  if (text.trim() && !safeMode) {
     try {
       const raw = JSON.parse(text);
       const base = typeof raw.base === "string" ? raw.base : DEFAULT_THEME;
@@ -160,6 +162,7 @@ export async function loadAppearance() {
 function recompute() {
   const a = get();
   resolved = resolve(layer(themeDoc(a.base), a.changes));
+  setThemeLayouts(resolved.layouts);
   apply();
   for (const fn of listeners) fn();
 }
@@ -191,7 +194,7 @@ export function apply() {
   style.textContent = themeCss(resolved, mode);
   applyAccent(resolved.accent ?? profileColor);
   // So the next start shows this look from the first frame (see index.html).
-  try {
+  if (!safeMode) try {
     localStorage.setItem(BOOT_KEY, JSON.stringify({
       mode: resolved.mode, light: themeCss(resolved, "light"), dark: themeCss(resolved, "dark"),
       attrs: { "data-sidebar": resolved.layout.sidebar, "data-density": resolved.density },
@@ -259,6 +262,8 @@ function scheduleSave() {
 export async function saveNow() {
   clearTimeout(saveTimer);
   saveTimer = undefined;
+  // Safe mode changes nothing on disk.
+  if (safeMode) return;
   try {
     if (own) {
       await setProfileLook(own);

@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, Goal, List, Profile, ProfilesView, SavedFilter, SyncError } from "./api";
 import { announce, attempt, chooseDialog, closeDialogOf, confirmDialog, dialog, field, h, isPhone, keepFocus, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced, syncDetails } from "./sync";
+import { restart, safeMode, safeReason, startFinished } from "./safemode";
 import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
 import { editTask, renderTasks, TaskFilter } from "./tasks";
@@ -80,7 +81,8 @@ function stopAddons() {
 export async function reloadAddons() {
   addonsProfile = state.profiles?.active ?? null;
   const profile = addonsProfile;
-  if (profile) await attempt(() => syncAddons(profile, () => render()));
+  // Safe mode: no addon runs, and no addon's CSS styles tend.
+  if (profile && !safeMode) await attempt(() => syncAddons(profile, () => render()));
 }
 
 /** Reload everything from the active profile and redraw. */
@@ -596,6 +598,7 @@ async function render() {
   const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
   app.replaceChildren(skip, sidebar(), scrim ?? "",
     h("div", { class: "content" }, h("div", { class: "topbar" }, menu, h("span", { class: "spacer" }), pencil()),
+      safeBanner(),
       state.view.kind === "time" ? null : timerBar(), main),
     bottomNav(),
     editBar(() => resetDialog()) ?? "");
@@ -697,6 +700,9 @@ registerCommands("app", (query) => {
     { id: "text:bigger", title: "Bigger text", group: "Appearance", shortcut: "Ctrl+=", keywords: "zoom larger font size", run: () => textSize(1) },
     { id: "text:smaller", title: "Smaller text", group: "Appearance", shortcut: "Ctrl+-", keywords: "zoom font size", run: () => textSize(-1) },
     { id: "text:reset", title: "Normal text size", group: "Appearance", shortcut: "Ctrl+0", keywords: "zoom reset font size", run: () => textSize(0) },
+    safeMode
+      ? { id: "safe:leave", title: "Leave safe mode", group: "Help", keywords: "restart addons themes", run: () => restart(false) }
+      : { id: "safe:start", title: "Restart in safe mode", group: "Help", keywords: "addons themes broken problem troubleshoot", run: () => restart(true) },
     { id: "help:keys", title: "Keyboard shortcuts", group: "Help", keywords: "keys hotkeys", run: () => shortcutsDialog() },
   ].filter((c): c is Command => c !== null);
   if (q) {
@@ -771,7 +777,19 @@ attempt(async () => {
   await loadAppearance();
   state.view = startView(currentLook().layout.start);
   await refresh();
+  startFinished();
 });
+
+/** Says that tend is in safe mode, and why, with the way out. */
+function safeBanner(): HTMLElement | null {
+  if (!safeMode) return null;
+  return h("div", { class: "safe-banner", role: "status" },
+    h("p", {}, h("strong", {}, "Safe mode. "),
+      safeReason === "crashed" ? "tend didn't finish starting the last times, so it started without addons, theme files, your look and your layouts. " :
+        "Addons, theme files, your look and your layouts are off. ",
+      "Nothing was deleted, and changes to the look and layout made now aren't kept. Turn off or remove what caused the problem in Settings, then leave safe mode."),
+    h("button", { class: "primary", onclick: () => restart(false) }, "Leave safe mode"));
+}
 startUpdateChecks();
 // "Same as system" follows the system's mode; the accent's colors depend on it too.
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { applyLook(); render(); });

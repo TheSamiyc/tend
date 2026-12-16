@@ -1,6 +1,7 @@
 // Addon host. Each enabled addon's script runs in a sandboxed iframe with no
 // access to the app; it can only send messages, which are checked here
 // against the permissions the open profile granted it.
+import { registerCommands } from "./commands";
 import { h, toast } from "./dom";
 
 export interface Manifest {
@@ -51,8 +52,30 @@ export interface AddonViewEntry {
   title: string;
 }
 
+/** A Dashboard or Today widget an addon added: type "addon:<addon id>:<name>". */
+export interface AddonWidgetEntry {
+  type: string;
+  addonId: string;
+  name: string;
+  title: string;
+  description: string;
+  size: "s" | "m" | "l";
+}
+
+/** A command bar entry an addon added. Running it sends the addon a "command" event. */
+export interface AddonCommandEntry {
+  addonId: string;
+  addonName: string;
+  name: string;
+  title: string;
+}
+
 interface Running {
   key: string;
+  /** The addon's script, for its widgets' frames. */
+  code: string;
+  /** Frames showing its widgets; each runs the same script with `tend.context.kind === "widget"`. */
+  widgetFrames: Set<HTMLIFrameElement>;
   /** The profile it was started for. Rust refuses its calls in any other. */
   profile: string;
   frame: HTMLIFrameElement;
@@ -62,8 +85,14 @@ interface Running {
 
 const running = new Map<string, Running>();
 const views: AddonViewEntry[] = [];
+const widgets: AddonWidgetEntry[] = [];
+const commands: AddonCommandEntry[] = [];
+const MAX_WIDGETS_EACH = 8;
+const MAX_COMMANDS_EACH = 12;
+const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const widgetListeners = new Set<() => void>();
 let onViewsChanged: () => void = () => {};
-let host: HTMLElement;
+let host: HTMLElement | undefined;
 
 /** Names of the addons whose CSS is styling tend in the open profile. */
 let styledBy: string[] = [];
@@ -75,8 +104,54 @@ export function addonViews(): AddonViewEntry[] {
   return views;
 }
 
+export function addonWidgets(): AddonWidgetEntry[] {
+  return widgets;
+}
+
+export function addonCommands(): AddonCommandEntry[] {
+  return commands;
+}
+
+/** Run `fn` whenever addons add or lose widgets. */
+export function onAddonWidgets(fn: () => void) {
+  widgetListeners.add(fn);
+}
+
+/** Whether an addon's script is running in the open profile (its widgets may still be on their way). */
+export function addonRunning(id: string): boolean {
+  return running.has(id);
+}
+
+registerCommands("addons", () => commands.map((c) => ({
+  id: `addon:${c.addonId}:${c.name}`, title: c.title, group: c.addonName, keywords: "addon", run: () => runAddonCommand(c),
+})));
+
+/** Tell an addon one of its commands was chosen in the command bar. */
+export function runAddonCommand(c: AddonCommandEntry) {
+  running.get(c.addonId)?.frame.contentWindow?.postMessage({ event: "command", data: c.name }, "*");
+}
+
+/**
+ * A frame that shows one of an addon's widgets. It is sandboxed like the
+ * addon's main frame, runs the same script with the same permissions, and is
+ * told which widget it is through `tend.context`.
+ */
+export function addonWidgetFrame(type: string, title: string): HTMLElement {
+  const w = widgets.find((x) => x.type === type);
+  const r = w && running.get(w.addonId);
+  if (!w || !r) return h("p", { class: "hint" }, "Starting the addon…");
+  for (const f of r.widgetFrames) if (!f.isConnected) r.widgetFrames.delete(f);
+  const frame = h("iframe", { sandbox: "allow-scripts allow-forms", title, class: "addon-widget-frame" });
+  frame.srcdoc = framePage(r.code, { kind: "widget", name: w.name }, WIDGET_STYLES);
+  r.widgetFrames.add(frame);
+  // Its insides are the addon's, not tend's: say so, so a widget can't pass as part of tend.
+  return h("div", { class: "addon-widget" }, frame, h("p", { class: "addon-widget-source" }, `From the addon "${r.name}"`));
+}
+
 /** Show one addon's page in the main area, or none. */
 export function showAddon(id: string | null) {
+  // No addon has started yet (or none can, in safe mode).
+  if (!host) return;
   host.hidden = id === null;
   for (const [aid, r] of running) r.frame.hidden = aid !== id;
 }
@@ -84,7 +159,7 @@ export function showAddon(id: string | null) {
 // The API every addon script gets, as `tend`. It runs inside the sandbox,
 // before the addon's own code.
 const PRELUDE = `
-(() => {
+((CONTEXT) => {
   // The frame's Content-Security-Policy blocks fetch, WebSocket, images and
   // the like, but not WebRTC, which could send data out without the
   // "network" permission. So: remove WebRTC here, before the addon's code
@@ -154,11 +229,28 @@ const PRELUDE = `
     },
     notify: (title, body) => call("notify", title, body || ""),
     fetch: (url, options) => call("fetch", url, options || {}),
-    ui: { addView: (view) => call("ui.addView", view || {}) },
+    ui: {
+      addView: (view) => call("ui.addView", view || {}),
+      addWidget: (widget) => call("ui.addWidget", widget || {}),
+      addCommand: (command) => call("ui.addCommand", command || {}),
+      setHeight: (px) => call("ui.setHeight", Number(px)),
+    },
+    context: Object.freeze(CONTEXT),
     on: (event, f) => { (listeners[event] = listeners[event] || []).push(f); },
   });
-})();
+})(/*CONTEXT*/);
 `;
+
+/** The page in an addon's frame: its CSP, tend's colors, the API, then its own script. */
+function framePage(code: string, context: { kind: "main" | "widget"; name?: string }, extraCss = ""): string {
+  const ctx = JSON.stringify(context).replace(/</g, "\\u003c");
+  // Its own CSP: no network or outside files, so `tend.fetch` (which
+  // checks the "network" permission) is the only way out.
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}"><meta http-equiv="x-dns-prefetch-control" content="off"><style>${frameStyles()}${extraCss}</style><body></body>` +
+    `<script>${PRELUDE.replace("/*CONTEXT*/", () => ctx)}</script><script>${code.replace(/<\/script/gi, "<\\/script")}</script>`;
+}
+
+const WIDGET_STYLES = " body { padding: 0; background: var(--panel); } h1 { font-size: 16px; margin: 0 0 8px; }";
 
 function frameStyles(): string {
   const cs = getComputedStyle(document.documentElement);
@@ -206,7 +298,15 @@ const BLOCKED: Record<string, string> = {
   network: "connect to the internet",
 };
 
-async function dispatch(id: string, r: Running, method: string, args: any[]): Promise<unknown> {
+async function dispatch(id: string, r: Running, method: string, args: any[], from: HTMLIFrameElement): Promise<unknown> {
+  if (method === "ui.setHeight") {
+    if (from === r.frame) throw new Error("only a widget can set its height");
+    const px = Math.round(Number(args[0]));
+    from.style.height = `${Math.min(600, Math.max(48, Number.isFinite(px) ? px : 160))}px`;
+    return null;
+  }
+  // Widgets show things; adding to tend's menus is for the addon's main script.
+  if (method.startsWith("ui.") && from !== r.frame) throw new Error(`${method} only works in the addon's main script`);
   const perm = needs[method];
   // The real check is in Rust (addon_call and friends); this one only explains
   // a refusal to the person, once per session.
@@ -226,6 +326,31 @@ async function dispatch(id: string, r: Running, method: string, args: any[]): Pr
       const o = args[1] ?? {};
       return invoke("addon_fetch", { id, profile, url: String(args[0]), method: o.method ?? null, headers: o.headers ?? null, body: o.body ?? null });
     }
+    case "ui.addWidget": {
+      const a = args[0] ?? {};
+      const name = String(a.name ?? "");
+      if (!NAME.test(name)) throw new Error("a widget's name is 1 to 32 lowercase letters, digits and dashes");
+      const type = `addon:${id}:${name}`;
+      if (widgets.some((w) => w.type === type)) return type;
+      if (widgets.filter((w) => w.addonId === id).length >= MAX_WIDGETS_EACH) throw new Error(`an addon can add up to ${MAX_WIDGETS_EACH} widgets`);
+      widgets.push({
+        type, addonId: id, name,
+        title: String(a.title ?? name).slice(0, 40) || name,
+        description: `${String(a.description ?? "").slice(0, 120)} (from ${r.name})`.trim(),
+        size: a.size === "m" || a.size === "l" ? a.size : "s",
+      });
+      widgetsChanged();
+      return type;
+    }
+    case "ui.addCommand": {
+      const a = args[0] ?? {};
+      const name = String(a.name ?? "");
+      if (!NAME.test(name)) throw new Error("a command's name is 1 to 32 lowercase letters, digits and dashes");
+      if (commands.some((c) => c.addonId === id && c.name === name)) return null;
+      if (commands.filter((c) => c.addonId === id).length >= MAX_COMMANDS_EACH) throw new Error(`an addon can add up to ${MAX_COMMANDS_EACH} commands`);
+      commands.push({ addonId: id, addonName: r.name, name, title: String(a.title ?? name).slice(0, 60) || name });
+      return null;
+    }
     case "ui.addView": {
       if (!views.some((v) => v.addonId === id)) {
         views.push({ addonId: id, title: String(args[0]?.title ?? id).slice(0, 40) });
@@ -239,14 +364,24 @@ async function dispatch(id: string, r: Running, method: string, args: any[]): Pr
   }
 }
 
+/** The addon frame a message came from: its main frame or one of its widgets. */
+function sender(source: MessageEventSource | null): [string, Running, HTMLIFrameElement] | null {
+  if (!source) return null;
+  for (const [id, r] of running) {
+    if (r.frame.contentWindow === source) return [id, r, r.frame];
+    for (const f of r.widgetFrames) if (f.contentWindow === source) return [id, r, f];
+  }
+  return null;
+}
+
 addEventListener("message", async (e: MessageEvent) => {
-  const entry = [...running.entries()].find(([, r]) => r.frame.contentWindow === e.source);
+  const entry = sender(e.source);
   if (!entry || typeof e.data?.call !== "number") return;
-  const [id, r] = entry;
-  const reply = (msg: object) => r.frame.contentWindow?.postMessage({ reply: e.data.call, ...msg }, "*");
+  const [id, r, from] = entry;
+  const reply = (msg: object) => from.contentWindow?.postMessage({ reply: e.data.call, ...msg }, "*");
   try {
     const method = String(e.data.method);
-    reply({ result: await dispatch(id, r, method, Array.isArray(e.data.args) ? e.data.args : []) });
+    reply({ result: await dispatch(id, r, method, Array.isArray(e.data.args) ? e.data.args : [], from) });
     // An addon changed tasks or events: redraw tend (and tell every addon).
     if (needs[method]?.endsWith(":write")) dispatchEvent(new Event("tend-data-changed"));
   } catch (err) {
@@ -276,10 +411,21 @@ export async function withoutThemes<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function stop(id: string) {
-  running.get(id)?.frame.remove();
+  const r = running.get(id);
+  r?.frame.remove();
+  for (const f of r?.widgetFrames ?? []) f.remove();
   running.delete(id);
   const i = views.findIndex((v) => v.addonId === id);
   if (i >= 0) views.splice(i, 1);
+  for (let j = commands.length - 1; j >= 0; j--) if (commands[j].addonId === id) commands.splice(j, 1);
+  const before = widgets.length;
+  for (let j = widgets.length - 1; j >= 0; j--) if (widgets[j].addonId === id) widgets.splice(j, 1);
+  if (widgets.length !== before) widgetsChanged();
+}
+
+function widgetsChanged() {
+  for (const fn of widgetListeners) fn();
+  onViewsChanged();
 }
 
 /** Start, stop and restyle addons to match the open profile. */
@@ -309,11 +455,11 @@ export async function syncAddons(profile: string, changed: () => void) {
     const code = await invoke<string>("addon_file", { id, profile, which: "main" }).catch(() => null);
     if (code === null) continue;
     const frame = h("iframe", { sandbox: "allow-scripts allow-forms", title: a.manifest.name, hidden: true });
-    // The addon's own CSP: no network or outside files, so `tend.fetch` (which
-    // checks the "network" permission) is the only way out.
-    frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}"><meta http-equiv="x-dns-prefetch-control" content="off"><style>${frameStyles()}</style><body></body>` +
-      `<script>${PRELUDE}</script><script>${code.replace(/<\/script/gi, "<\\/script")}</script>`;
-    running.set(id, { key: a.manifest.version + a.granted.join(), profile, frame, granted: new Set(a.granted), name: a.manifest.name });
+    frame.srcdoc = framePage(code, { kind: "main" });
+    running.set(id, {
+      key: a.manifest.version + a.granted.join(), code, widgetFrames: new Set(), profile, frame,
+      granted: new Set(a.granted), name: a.manifest.name,
+    });
     host.append(frame);
   }
   changed();
@@ -321,5 +467,8 @@ export async function syncAddons(profile: string, changed: () => void) {
 
 /** Tell running addons that tend's data changed. */
 export function notifyAddons() {
-  for (const r of running.values()) r.frame.contentWindow?.postMessage({ event: "data-changed" }, "*");
+  for (const r of running.values()) {
+    r.frame.contentWindow?.postMessage({ event: "data-changed" }, "*");
+    for (const f of r.widgetFrames) f.contentWindow?.postMessage({ event: "data-changed" }, "*");
+  }
 }

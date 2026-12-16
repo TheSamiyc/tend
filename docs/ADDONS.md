@@ -173,8 +173,44 @@ A task looks like `{ id, list_id, parent_id, title, notes, due, priority (0-3), 
   over 2 MB fail, and requests time out after 20 seconds. Not-OK statuses
   such as 404 are returned, not thrown, so check `status`.
 - `tend.ui.addView({ title })` adds the sidebar page.
+- `tend.ui.addWidget({ name, title, description?, size? })` adds a widget
+  people can put on the Dashboard or Today (`size`: `"s"`, `"m"` or `"l"`;
+  `name`: lowercase letters, digits and dashes). Up to 8 per addon. Returns its
+  type, `"addon:<id>:<name>"`.
+- `tend.ui.addCommand({ name, title })` adds an entry to the command bar
+  (Ctrl+K). Choosing it sends your main script a `"command"` event with the
+  name: `tend.on("command", (name) => ...)`. Up to 12 per addon.
+- `tend.context` is `{ kind: "main" }` in the main script and
+  `{ kind: "widget", name }` in a widget.
+- `tend.ui.setHeight(px)` (widgets only) sets the widget's height, 48 to 600
+  pixels.
 - `tend.on("data-changed", fn)` runs `fn` when tasks or events change,
   including changes from sync, Claude, or other addons.
+
+### Widgets
+
+Each widget on a page is its own sandboxed frame running **the same script**,
+with the same permissions and limits as the main one, and
+`tend.context.kind === "widget"`. Check it first:
+
+```js
+if (tend.context.kind === "widget") {
+  const draw = async () => {
+    const tasks = await tend.tasks.list();
+    document.body.innerHTML = `<h1>Open tasks</h1><p>${tasks.length}</p>`;
+  };
+  tend.on("data-changed", draw);
+  draw();
+  tend.ui.setHeight(90);
+} else {
+  tend.ui.addWidget({ name: "count", title: "Open tasks", description: "How many tasks are open." });
+}
+```
+
+Widgets can't add views, widgets or commands. tend draws the widget's heading
+and frame and marks it "From the addon …", so a widget can't pass as part of
+tend; in Edit mode its frame can't be clicked. When the addon is off or
+removed, its widgets say so and can be removed.
 
 ### What a script can't do
 

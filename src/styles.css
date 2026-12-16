@@ -901,3 +901,15 @@ button.widget-item-title:hover { background: var(--hover); }
   .goal-progress-fill { forced-color-adjust: none; background: Highlight; }
   .dot { forced-color-adjust: none; }
 }
+
+/* -- Addon widgets: the addon's own sandboxed page, marked as the addon's -- */
+.addon-widget-frame { display: block; width: 100%; height: 160px; border: 0; background: transparent; }
+.widget-body p.addon-widget-source { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-xs); }
+
+/* -- Safe mode -- */
+.safe-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+  margin: 0 var(--space-4) var(--space-2); padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-strong); border-left: 3px solid var(--danger); border-radius: var(--radius-sm); background: var(--panel);
+}
+.safe-banner p { margin: 0; flex: 1 1 20em; min-width: 0; }

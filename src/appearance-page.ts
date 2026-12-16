@@ -11,8 +11,9 @@ import {
 import { addonThemeNames } from "./addons";
 import { attempt, choiceGroup, confirmDialog, dialog, field, h, isPhone, rangeField, toast, uid } from "./dom";
 import { icon } from "./icons";
-import { MAX_BOTTOM, bottomBar, changeLayout, detailsMode, device, otherDeviceLayout, type DetailsMode } from "./layout";
+import { MAX_BOTTOM, bottomBar, changeLayout, detailsMode, device, layoutsForTheme, otherDeviceLayout, type DetailsMode } from "./layout";
 import { setEditing } from "./editmode";
+import { restart, safeMode } from "./safemode";
 import { DEFAULT_BOTTOM, refresh, resetLayout, viewChoices } from "./main";
 import {
   checkTheme, Density, FONTS, LIMITS, Mode, Palette, PALETTE_KEYS, PALETTE_LABELS, resolve, shownMode,
@@ -116,6 +117,11 @@ function page(): (Node | null)[] {
         h("button", { class: "ghost danger", "data-key": "reset", onclick: async () => {
           if (await confirmDialog("Reset the appearance?", "tend goes back to its default look: the Minimal theme, with none of your changes. Undo brings them back.", "Reset")) { resetAppearance(); redraw(); }
         } }, "Reset to default")),
+      h("p", { class: "hint" }, "If a theme, layout or addon is making tend hard to use, safe mode starts tend without any of them, so you can fix or remove it. Nothing is deleted."),
+      h("div", { class: "row" },
+        safeMode
+          ? h("button", { class: "ghost", "data-key": "safe", onclick: () => restart(false) }, "Leave safe mode")
+          : h("button", { class: "ghost", "data-key": "safe", onclick: () => restart(true) }, "Restart in safe mode")),
     ]),
   ];
 }
@@ -220,11 +226,14 @@ async function saveAsTheme() {
     h("p", { class: "hint" }, "Saves the whole look as it is now into your themes folder. You can share the file or edit it by hand (see docs/THEMES.md)."),
     field("Name", name),
     field("Your name (optional)", author),
+    h("label", { class: "check" }, h("input", { type: "checkbox", name: "layouts" }),
+      h("span", {}, "Also save where things are (the Dashboard, Today, the sidebar and the bottom bar)")),
   ], "Save");
   if (!data) return;
   const themeName = String(data.get("name")).trim();
   const taken = installedThemes().themes.filter((t) => !t.builtIn).map((t) => t.id.replace(/^file:/, ""));
-  const doc = toFile(currentLook(), { name: themeName, author: String(data.get("author") ?? "").trim() || undefined });
+  const doc = toFile(currentLook(), { name: themeName, author: String(data.get("author") ?? "").trim() || undefined },
+    data.get("layouts") === "on" ? layoutsForTheme() : undefined);
   const id = await attempt(() => addThemeFile(themeId(themeName, taken), doc));
   if (!id) return;
   // The new theme is now the base, with nothing changed on top of it.
