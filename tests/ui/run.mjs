@@ -1087,6 +1087,78 @@ test("Insights can be customized, and say when there's nothing yet", async () =>
   assert(errors.length === 0, errors.join("\n"));
 });
 
+test("Claude in tend needs a key and the profile's own switch", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Claude", exact: true }).click();
+  await page.getByText("uses your own Claude API key").waitFor();
+  await page.getByRole("button", { name: "Set up Claude…" }).click();
+  const dlg = page.locator("dialog[open]");
+  await dlg.getByText("never in tend's files or in synced data").waitFor();
+  await dlg.getByLabel("API key").fill("sk-ant-test");
+  await dlg.getByLabel("Model").selectOption("claude-sonnet-5-5");
+  await dlg.getByLabel('Let Claude in tend see "Home"').check();
+  await dlg.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("textbox", { name: "Message to Claude" }).waitFor();
+  assert((await calls(page, "claude_key_set"))[0].args.key === "sk-ant-test", "key saved through the backend");
+  const [u] = await calls(page, "profile_update");
+  assert(u.args.profile.in_app_claude === true && u.args.profile.claude_access === false, JSON.stringify(u.args.profile));
+  assert(await page.evaluate(() => localStorage.getItem("tend.claude.model")) === "claude-sonnet-5-5", "model kept");
+  // The page never holds the key: nothing returns it.
+  const status = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("claude_status"));
+  assert(!JSON.stringify(status).includes("sk-ant-test"), JSON.stringify(status));
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("Claude answers, and asks before changing anything", async () => {
+  const { page, errors } = await openWith(() => { window.__claudeKey = true; window.__inAppClaude = true; });
+  await page.getByRole("button", { name: "Claude", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message to Claude" });
+  await box.fill("What's on today?");
+  await box.press("Enter");
+  const log = page.getByRole("log", { name: "Conversation" });
+  await log.locator("strong", { hasText: "2 tasks" }).waitFor();
+  const [sent] = await calls(page, "claude_send");
+  assert(sent.args.text === "What's on today?" && sent.args.model === "claude-opus-5-5", JSON.stringify(sent.args));
+  await box.fill("Remind me to buy milk");
+  await page.getByRole("button", { name: "Send" }).click();
+  const card = page.getByRole("region", { name: "Changes to approve" });
+  await card.getByText("title: Buy milk · due: 2026-12-17").waitFor();
+  assert((await calls(page, "claude_decide")).length === 0, "nothing changes before the person answers");
+  const a11y = await axeProblems(page);
+  assert(a11y.length === 0, a11y.join("\n"));
+  await card.getByRole("button", { name: "Allow" }).click();
+  await log.getByText("Done · Create task").waitFor();
+  assert(JSON.stringify((await calls(page, "claude_decide"))[0].args.allowed) === '["c1"]', "allowed the change");
+  await card.waitFor({ state: "detached" });
+  // A failed message goes back in the box.
+  await page.evaluate(() => { window.__claudeFail = true; });
+  await box.fill("hello");
+  await box.press("Enter");
+  await page.getByRole("alert").getByText("Couldn't reach the Claude API").waitFor();
+  assert((await box.inputValue()) === "hello", "kept to send again");
+  await page.getByRole("button", { name: "New chat" }).click();
+  await log.getByText("Try:").waitFor();
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("Claude's chat reads well in dark mode and is easy to tap on a phone", async () => {
+  const { page, errors } = await openWith(() => { window.__claudeKey = true; window.__inAppClaude = true; },
+    { colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Claude", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message to Claude" });
+  await box.fill("buy milk");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("region", { name: "Changes to approve" }).waitFor();
+  const a11y = await axeProblems(page);
+  assert(a11y.length === 0, a11y.join("\n"));
+  const tiny = await page.evaluate(() => [...document.querySelectorAll("main button, main textarea, main .check")]
+    .map((el) => [el.textContent.trim() || el.getAttribute("aria-label"), el.getBoundingClientRect()])
+    .filter(([, r]) => r.width && r.height < 44).map(([n, r]) => `${n} ${Math.round(r.height)}`));
+  assert(tiny.length === 0, tiny.join(", "));
+  assert(errors.length === 0, errors.join("\n"));
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
@@ -1135,6 +1207,9 @@ for (const scheme of ["light", "dark"]) {
     await page.locator(".tile").first().waitFor();
     await page.getByText("Show as table").first().click();
     await check("insights");
+    await page.getByRole("button", { name: "Claude", exact: true }).click();
+    await page.getByRole("button", { name: "Set up Claude…" }).waitFor();
+    await check("claude setup");
     await page.getByRole("button", { name: "Time", exact: true }).click();
     await page.locator(".time-entry").first().waitFor();
     await check("time");
@@ -1246,6 +1321,10 @@ test("On a phone every control is big enough to tap", async () => {
   await page.getByRole("button", { name: "Customize…" }).click();
   problems.push(...await small("customize insights"));
   await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Claude", exact: true }).click();
+  await page.getByRole("button", { name: "Set up Claude…" }).waitFor();
+  problems.push(...await small("claude setup"));
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Time", exact: true }).click();
   await page.locator(".time-entry").first().waitFor();

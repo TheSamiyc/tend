@@ -6,7 +6,7 @@
   const ymd = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
   const profile = (id, name, sync) => ({
     id, name, color: window.__profileColor ?? "#6b8afd", sync, sync_folder: sync === "synced" ? "C:/Drive/tend-home" : null,
-    claude_access: false, notify: true, sync_id: null, last_synced: null, addons: {},
+    claude_access: false, in_app_claude: !!window.__inAppClaude, notify: true, sync_id: null, last_synced: null, addons: {},
   });
   const daysBack = (n) => {
     const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
@@ -176,7 +176,30 @@
     reminder_snooze: ({ reminder }) => { db.reminders = db.reminders.filter((r) => r.key !== reminder.key); return `${ymd}T23:59`; },
     reminder_dismiss: ({ key }) => { db.reminders = db.reminders.filter((r) => r.key !== key); return null; },
     task_complete: ({ id }) => ({ ...db.tasks.find((t) => t.id === id), completed_at: "x" }),
-    profile_update: ({ profile }) => profile,
+    profile_update: ({ profile }) => {
+      const i = db.profiles.profiles.findIndex((p) => p.id === profile.id);
+      if (i >= 0) db.profiles.profiles[i] = profile;
+      return profile;
+    },
+    claude_status: () => ({
+      key_saved: !!window.__claudeKey, key_store: "Windows Credential Manager", waiting: false,
+      models: [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]],
+    }),
+    claude_key_set: ({ key }) => { if (!key.startsWith("sk-")) throw "That doesn't look like a Claude API key."; window.__claudeKey = true; return null; },
+    claude_key_remove: () => { window.__claudeKey = false; return null; },
+    claude_reset: () => null,
+    claude_send: ({ text }) => {
+      if (window.__claudeFail) { window.__claudeFail = false; throw "Couldn't reach the Claude API. Check the internet connection."; }
+      if (/milk/i.test(text)) {
+        return { kind: "needs_approval", text: "I'll add **Buy milk** for tomorrow.", actions: [],
+          pending: [{ id: "c1", tool: "create_task", title: "Create task", summary: "title: Buy milk · due: 2026-12-17", destructive: false }] };
+      }
+      return { kind: "reply", text: "You have **2 tasks** today:\n\n- Water plants\n- Call mom", actions: [], note: null };
+    },
+    claude_decide: ({ allowed }) => ({
+      kind: "reply", text: allowed.length ? "Added." : "Okay, I left it.", note: null,
+      actions: [{ title: "Create task", summary: "title: Buy milk · due: 2026-12-17", status: allowed.length ? "done" : "declined", error: null }],
+    }),
     settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
     // window.__updateError makes the check fail with that message.
     update_check: () => { if (window.__updateError) throw window.__updateError; return null; },

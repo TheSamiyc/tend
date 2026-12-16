@@ -565,6 +565,27 @@ button.link { color: var(--accent-text); text-decoration: underline; min-height:
   .s2 { background: CanvasText; }
 }
 
+/* Claude in tend */
+.claude-chat { display: flex; flex-direction: column; gap: var(--space-3); max-width: 760px; min-height: calc(100vh - 140px); }
+.claude-log { flex: 1; display: flex; flex-direction: column; gap: var(--space-3); }
+.claude-msg { padding: var(--space-2) var(--space-3); border-radius: var(--radius); overflow-wrap: anywhere; }
+.claude-msg p { margin: 0; }
+.claude-msg.you { align-self: flex-end; max-width: 85%; background: var(--panel); white-space: pre-wrap; }
+.claude-msg.claude { align-self: stretch; padding-left: 0; padding-right: 0; }
+.claude-msg.error { border: 1px solid var(--danger); color: var(--danger); }
+.claude-actions { list-style: none; margin: var(--space-2) 0 0; padding: 0; font-size: var(--text-sm); color: var(--muted); }
+.claude-action.failed { color: var(--danger); }
+.claude-approval { margin-top: var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-1); }
+.claude-approval-title { margin: 0; font-weight: 600; }
+.claude-approval .destructive strong { color: var(--danger); }
+.claude-change { margin: 0; }
+.claude-approval .row { margin-top: var(--space-2); gap: var(--space-2); }
+.claude-compose { display: flex; gap: var(--space-2); align-items: flex-end; position: sticky; bottom: 0; background: var(--bg); padding: var(--space-2) 0; }
+.claude-input { flex: 1; resize: vertical; min-height: var(--control); }
+.claude-foot { margin: 0; }
+.claude-setup { max-width: 560px; display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; }
+.claude-setup p { margin: 0; }
+
 /* ===== 4. Phones, motion, contrast themes ===== */
 
 @media (max-width: 720px) {

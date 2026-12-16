@@ -46,6 +46,8 @@ export interface Profile {
   sync: SyncMode;
   sync_folder: string | null;
   claude_access: boolean;
+  /** Claude inside tend (the person's own API key) may see this profile. */
+  in_app_claude: boolean;
   notify: boolean;
   sync_id: string | null;
   last_synced: string | null;
@@ -403,6 +405,20 @@ export interface Stats {
   habits: { habit_id: string; name: string; color: string | null; due: number; done: number }[];
 }
 
+/** Claude in tend: what the app knows, never the key itself. */
+export interface ClaudeStatus {
+  key_saved: boolean;
+  key_store: string;
+  models: [string, string][];
+  waiting: boolean;
+}
+
+export interface ClaudePending { id: string; tool: string; title: string; summary: string; destructive: boolean }
+export interface ClaudeAction { title: string; summary: string; status: "done" | "declined" | "failed"; error: string | null }
+export type ClaudeOutcome =
+  | { kind: "reply"; text: string; actions: ClaudeAction[]; note: string | null }
+  | { kind: "needs_approval"; text: string; pending: ClaudePending[]; actions: ClaudeAction[] };
+
 export const api = {
   syncEnable: (id: string, parent: string, password: string) => invoke<Profile>("sync_enable", { id, parent, password }),
   syncJoin: (folder: string, password: string) => invoke<ProfilesView>("sync_join", { folder, password }),
@@ -473,6 +489,12 @@ export const api = {
   noteRestore: (id: string) => invoke<void>("note_restore", { id }),
   /** Opens an http(s) or mailto link in the system's browser or mail app. */
   openLink: (url: string) => invoke<void>("open_link", { url }),
+  claudeStatus: () => invoke<ClaudeStatus>("claude_status"),
+  claudeKeySet: (key: string) => invoke<void>("claude_key_set", { key }),
+  claudeKeyRemove: () => invoke<void>("claude_key_remove"),
+  claudeReset: () => invoke<void>("claude_reset"),
+  claudeSend: (text: string, model: string) => invoke<ClaudeOutcome>("claude_send", { text, model }),
+  claudeDecide: (allowed: string[]) => invoke<ClaudeOutcome>("claude_decide", { allowed }),
   timerRunning: () => invoke<TimeEntry | null>("timer_running"),
   timerStart: (input: TimerStart) => invoke<TimeEntry>("timer_start", { input }),
   timerStop: () => invoke<TimeEntry | null>("timer_stop"),

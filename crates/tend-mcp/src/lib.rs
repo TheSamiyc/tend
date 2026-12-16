@@ -6,6 +6,7 @@
 //! `tools/call`. Only profiles with "Let Claude see this profile" turned on
 //! are visible; everything else is invisible to Claude, not just read-only.
 
+pub mod assistant;
 mod tools;
 
 use std::io::{BufRead, Write};
