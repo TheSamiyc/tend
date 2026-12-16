@@ -4,9 +4,7 @@ Each version's section is what its release says and what the update prompt
 shows. Write the next version's section before running the Release workflow;
 the workflow refuses a version that has no section here.
 
-## Unreleased
-
-Rename this heading to the next version when releasing.
+## 0.3.1
 
 - **More AI services for the assistant.** Besides Claude, connect ChatGPT (OpenAI), any model on OpenRouter, or your own OpenAI-compatible server such as Ollama or LM Studio. Save as many connections as you like and switch between them in one tap from the chat, without typing a key again. Each key stays in Windows Credential Manager or the Android Keystore on that device. Your Claude key from 0.3 carries over.
 - **Sync an AI key to your other devices, if you want to.** Off unless you turn it on for a connection. The connection and its key then travel only inside a synced profile's sync folder, encrypted with that profile's sync password like your planner data, and land in each device's own key store. Changing it on one device updates the others; removing it removes it everywhere.
