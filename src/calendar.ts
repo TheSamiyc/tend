@@ -214,6 +214,7 @@ async function deleteEvent(occ: Occurrence, inSeries: boolean) {
 function chip(o: Occurrence): HTMLElement {
   return h("button", {
     class: `cal-item${o.event.all_day ? " all-day" : ""}`,
+    "data-key": `event-${o.event.id}`,
     title: o.event.tz && !o.event.all_day ? `${o.event.title} (${o.event.tz})` : o.event.title,
     onclick: (e: Event) => { e.stopPropagation(); editEvent(o); },
   }, o.event.all_day ? "" : h("time", {}, timeLabel(o.start)), o.event.title);
@@ -222,6 +223,7 @@ function chip(o: Occurrence): HTMLElement {
 function taskChip(t: Task, at?: string): HTMLElement {
   return h("button", {
     class: "cal-item task-item",
+    "data-key": `task-${t.id}`,
     title: t.title,
     onclick: (e: Event) => { e.stopPropagation(); editTask(t); },
   }, "☐ ", at ? h("time", {}, timeLabel(at)) : "", t.title);
@@ -295,6 +297,22 @@ const SNAP_MIN = 15;
  * open the item.
  */
 function draggable(el: HTMLElement, from: Date, move: (m: Move) => Promise<unknown>, timed?: string) {
+  // The keyboard way to do the same: Alt+arrows move a day (left, right) and
+  // 15 minutes in the day and week views or a week in the month view (up, down).
+  el.setAttribute("aria-keyshortcuts", "Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown");
+  el.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const step = SNAP_MIN * 60000;
+    const m: Move | null =
+      e.key === "ArrowLeft" ? { days: -1 } :
+      e.key === "ArrowRight" ? { days: 1 } :
+      e.key === "ArrowUp" ? (timed ? { ms: -step } : { days: -7 }) :
+      e.key === "ArrowDown" ? (timed ? { ms: step } : { days: 7 }) : null;
+    if (!m) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void move(m);
+  });
   el.addEventListener("pointerdown", (down: PointerEvent) => {
     if (down.button !== 0 || down.pointerType === "touch") return;
     const startTop = el.offsetTop;

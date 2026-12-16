@@ -8,6 +8,8 @@ the workflow refuses a version that has no section here.
 
 - **Appearance.** A new page in Settings to change how tend looks, with every change showing at once: light, dark or the same as your system; the font and text size; one accent color everywhere or each profile's own; the theme's colors; roundness; Compact, Comfortable or Roomy spacing; the sidebar on the left or right; and the page tend opens to. Undo steps back through your changes, and Reset goes back to the default look without touching anything else.
 - **Themes.** Four built-in themes (Minimal, Paper, Slate and High contrast), and your own: save the look you made as a theme file, import one, or export it to share. Theme files are plain JSON you can edit by hand (see docs/THEMES.md). tend checks every theme and quietly fixes colors that would be hard to read, and says what it changed.
+- **Command bar.** Press Ctrl+K (⌘K on a Mac), or the button next to search, to find and run anything: go to a view, list or tag, add a task or event, start a timer, switch profile, change the theme or text size.
+- **Keyboard.** Ctrl+N adds a task, Ctrl+= and Ctrl+- change the text size, and Ctrl+0 resets it. The keyboard now stays where it was when the page updates, the first Tab skips to the page, and calendar items move with Alt and the arrow keys. See every shortcut under "Keyboard shortcuts" in the command bar.
 
 ## 0.3.1
 

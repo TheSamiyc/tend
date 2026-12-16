@@ -1,24 +1,25 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, Goal, List, Profile, ProfilesView, SavedFilter, SyncError } from "./api";
-import { attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, toast } from "./dom";
+import { announce, attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, keepFocus, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced, syncDetails } from "./sync";
 import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
-import { renderTasks, TaskFilter } from "./tasks";
+import { editTask, renderTasks, TaskFilter } from "./tasks";
 import { filterDialog } from "./filters";
-import { renderCalendar } from "./calendar";
-import { renderHabits } from "./habits";
-import { renderGoal, renderGoals } from "./goals";
-import { renderNote, renderNotes } from "./notes";
-import { loadRunning, renderTime, timerBar } from "./timer";
+import { editEvent, renderCalendar } from "./calendar";
+import { editHabit, renderHabits } from "./habits";
+import { editGoal, renderGoal, renderGoals } from "./goals";
+import { newNote, renderNote, renderNotes } from "./notes";
+import { loadRunning, renderTime, runningTimer, startTimer, stopTimer, timerBar } from "./timer";
+import { Command, openCommandBar, registerCommands } from "./commands";
 import { renderInsights } from "./insights";
 import { assistantSetupDialog, renderAssistant } from "./assistant";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { DEFAULT_COLOR } from "./theme";
-import { apply as applyLook, currentLook, loadAppearance, setProfileColor } from "./appearance";
+import { apply as applyLook, chooseTheme, currentLook, endGesture, installedThemes, loadAppearance, setProfileColor, updateAppearance } from "./appearance";
 import { renderAppearance } from "./appearance-page";
-import { StartPage } from "./theme-file";
+import { LIMITS, StartPage } from "./theme-file";
 import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDialog } from "./reminders";
 
 export type View =
@@ -114,8 +115,12 @@ export function openView(view: View) {
 function go(view: View) {
   state.view = view;
   state.navOpen = false;
+  viewChanged = true;
   render();
 }
+
+/** The next render shows another view: say its name to screen readers. */
+let viewChanged = false;
 
 /** The open profile's id, for settings kept on this device per profile. */
 export function profileId(): string {
@@ -305,7 +310,7 @@ function sidebar(): HTMLElement {
     (id === undefined || ((v.filter.kind === "list" || v.filter.kind === "filter") && v.filter.id === id) ||
       (v.filter.kind === "tag" && v.filter.tag === id));
   const nav = (label: string, active: boolean, onclick: () => void, extra?: Node) =>
-    h("button", { class: `nav-item${active ? " active" : ""}`, onclick }, h("span", {}, label), extra ?? null);
+    h("button", { class: `nav-item${active ? " active" : ""}`, "aria-current": active ? "page" : null, onclick }, h("span", {}, label), extra ?? null);
 
   const switcher = h("select", {
     class: "profile-select",
@@ -345,8 +350,10 @@ function sidebar(): HTMLElement {
       if (q) go({ kind: "tasks", filter: { kind: "search", query: q } });
     } },
       h("input", { name: "q", type: "search", placeholder: "Search", "aria-label": "Search tasks and events",
-        value: v.kind === "tasks" && v.filter.kind === "search" ? v.filter.query : "" })),
-    h("nav", {},
+        value: v.kind === "tasks" && v.filter.kind === "search" ? v.filter.query : "" }),
+      h("button", { type: "button", class: "icon", title: "Commands (Ctrl+K)", "aria-label": "Commands", "aria-keyshortcuts": "Control+K",
+        onclick: () => { state.navOpen = false; openCommandBar(); } }, icon("command"))),
+    h("nav", { "aria-label": "Views" },
       nav("Today", isTasks("today"), () => go({ kind: "tasks", filter: { kind: "today" } })),
       nav("Upcoming", isTasks("upcoming"), () => go({ kind: "tasks", filter: { kind: "upcoming" } })),
       nav("All tasks", isTasks("all"), () => go({ kind: "tasks", filter: { kind: "all" } })),
@@ -380,7 +387,7 @@ function sidebar(): HTMLElement {
         }
       } }, icon("plus")),
     ),
-    h("nav", {}, ...state.lists.map((l) => nav(l.name, isTasks("list", l.id), () => go({ kind: "tasks", filter: { kind: "list", id: l.id } })))),
+    h("nav", { "aria-label": "Lists" }, ...state.lists.map((l) => nav(l.name, isTasks("list", l.id), () => go({ kind: "tasks", filter: { kind: "list", id: l.id } })))),
     h("div", { class: "nav-heading" },
       h("span", {}, "Filters"),
       h("button", { class: "icon", title: "New filter", "aria-label": "New filter", onclick: async () => {
@@ -391,11 +398,11 @@ function sidebar(): HTMLElement {
         }
       } }, icon("plus")),
     ),
-    h("nav", {}, ...state.filters.map((f) => nav(f.name, isTasks("filter", f.id), () => go({ kind: "tasks", filter: { kind: "filter", id: f.id } })))),
+    h("nav", { "aria-label": "Filters" }, ...state.filters.map((f) => nav(f.name, isTasks("filter", f.id), () => go({ kind: "tasks", filter: { kind: "filter", id: f.id } })))),
     state.tags.length ? h("div", { class: "nav-heading" }, h("span", {}, "Tags")) : null,
-    h("nav", { class: "tags" }, ...state.tags.map((t) => nav(`#${t}`, isTasks("tag", t), () => go({ kind: "tasks", filter: { kind: "tag", tag: t } })))),
+    h("nav", { class: "tags", "aria-label": "Tags" }, ...state.tags.map((t) => nav(`#${t}`, isTasks("tag", t), () => go({ kind: "tasks", filter: { kind: "tag", tag: t } })))),
     addonViews().length ? h("div", { class: "nav-heading" }, h("span", {}, "Addons")) : null,
-    h("nav", {}, ...addonViews().map((a) =>
+    h("nav", { "aria-label": "Addons" }, ...addonViews().map((a) =>
       nav(a.title, v.kind === "addon" && v.id === a.addonId, () => go({ kind: "addon", id: a.addonId })))),
     h("div", { class: "spacer" }),
     state.syncErrors.length
@@ -408,10 +415,14 @@ function sidebar(): HTMLElement {
 
 async function render() {
   if (!state.profiles) return;
-  const main = h("main", {});
+  // The keyboard stays on the same control across the redraw.
+  const restoreFocus = keepFocus();
+  const wasIn = document.activeElement?.closest("main, .sidebar");
+  const main = h("main", { id: "main", tabindex: -1 });
+  const skip = h("a", { class: "skip-link", href: "#main", onclick: (e: Event) => { e.preventDefault(); main.focus(); } }, "Skip to main content");
   const menu = h("button", { class: "icon menu-toggle", "aria-label": "Menu", onclick: () => { state.navOpen = !state.navOpen; render(); } }, icon("menu"));
   const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
-  app.replaceChildren(sidebar(), scrim ?? "",
+  app.replaceChildren(skip, sidebar(), scrim ?? "",
     h("div", { class: "content" }, h("div", { class: "topbar" }, menu), state.view.kind === "time" ? null : timerBar(), main));
   setProfileColor(activeProfile()?.color ?? DEFAULT_COLOR);
   const v = state.view;
@@ -427,7 +438,136 @@ async function render() {
   else if (v.kind === "note") await renderNote(main, v.id);
   else if (v.kind === "appearance") await renderAppearance(main);
   else if (v.kind === "tasks") await renderTasks(main, v.filter);
+  const title = main.querySelector("h1")?.textContent?.trim() || "tend";
+  document.title = title === "tend" ? "tend" : `${title} · tend`;
+  if (viewChanged) {
+    viewChanged = false;
+    announce(title);
+  }
+  restoreFocus(() => {
+    if (!wasIn) return null;
+    if (wasIn.matches(".sidebar")) return app.querySelector<HTMLElement>(".sidebar .nav-item[aria-current=page]");
+    const heading = main.querySelector<HTMLElement>("h1");
+    if (heading) heading.tabIndex = -1;
+    return heading ?? main;
+  });
 }
+
+// ---- commands (Ctrl+K) and keyboard shortcuts ----
+
+const VIEWS: [string, View, string?][] = [
+  ["Today", { kind: "tasks", filter: { kind: "today" } }],
+  ["Upcoming", { kind: "tasks", filter: { kind: "upcoming" } }],
+  ["All tasks", { kind: "tasks", filter: { kind: "all" } }],
+  ["Calendar", { kind: "calendar" }, "events schedule"],
+  ["Habits", { kind: "habits" }],
+  ["Goals", { kind: "goals" }],
+  ["Notes", { kind: "notes" }],
+  ["Time", { kind: "time" }, "timer focus tracking"],
+  ["Insights", { kind: "insights" }, "stats charts"],
+  ["Assistant", { kind: "claude" }, "ai chat claude chatgpt"],
+];
+
+/** Change the text size by `step` pixels (0 = back to the theme's). */
+function textSize(step: number) {
+  updateAppearance((a) => {
+    const font = (a.changes.font ??= {});
+    if (step === 0) delete font.size;
+    else font.size = Math.min(LIMITS.fontSize.max, Math.max(LIMITS.fontSize.min, currentLook().font.size + step));
+  });
+  endGesture();
+  announce(`Text size ${currentLook().font.size} pixels`);
+}
+
+registerCommands("app", (query) => {
+  const q = query.trim();
+  const cmds: Command[] = [
+    ...VIEWS.map(([title, view, keywords]): Command => ({ id: `go:${title}`, title, group: "Go to", keywords, run: () => go(view) })),
+    { id: "go:reminders", title: "Reminders", group: "Go to", keywords: "notifications snooze", run: () => remindersDialog(refresh) },
+    ...state.lists.map((l): Command => ({ id: `list:${l.id}`, title: l.name, group: "List", run: () => go({ kind: "tasks", filter: { kind: "list", id: l.id } }) })),
+    ...state.filters.map((f): Command => ({ id: `filter:${f.id}`, title: f.name, group: "Filter", run: () => go({ kind: "tasks", filter: { kind: "filter", id: f.id } }) })),
+    ...state.tags.map((t): Command => ({ id: `tag:${t}`, title: `#${t}`, group: "Tag", run: () => go({ kind: "tasks", filter: { kind: "tag", tag: t } }) })),
+    ...state.goals.filter((g) => !g.archived).map((g): Command => ({ id: `goal:${g.id}`, title: g.title, group: "Goal", run: () => go({ kind: "goal", id: g.id }) })),
+    ...addonViews().map((a): Command => ({ id: `addon:${a.addonId}`, title: a.title, group: "Addon", run: () => go({ kind: "addon", id: a.addonId }) })),
+    { id: "new:task", title: "New task", group: "Create", shortcut: "Ctrl+N", keywords: "add todo", run: () => editTask(null) },
+    { id: "new:event", title: "New event", group: "Create", keywords: "add calendar meeting", run: () => editEvent(null, new Date(), Math.min(23, new Date().getHours() + 1)) },
+    { id: "new:habit", title: "New habit", group: "Create", run: () => editHabit(null) },
+    { id: "new:goal", title: "New goal", group: "Create", run: () => editGoal(null) },
+    { id: "new:note", title: "New note", group: "Create", run: () => newNote() },
+    runningTimer()
+      ? { id: "timer:stop", title: "Stop the timer", group: "Time", run: () => stopTimer().then(refresh) }
+      : { id: "timer:start", title: "Start a timer", group: "Time", keywords: "track", run: () => startTimer("track", null).then(refresh) },
+    runningTimer() ? null : { id: "timer:focus", title: "Start a focus session", group: "Time", keywords: "pomodoro", run: () => startTimer("focus", null).then(refresh) },
+    { id: "settings", title: "Settings", group: "Open", keywords: "preferences options", run: () => settingsDialog() },
+    { id: "appearance", title: "Appearance", group: "Open", keywords: "theme font size colors dark light look layout", run: () => go({ kind: "appearance" }) },
+    { id: "profile:settings", title: "Profile settings", group: "Open", keywords: "sync", run: () => profileDialog(activeProfile()) },
+    ...(state.profiles?.profiles ?? []).filter((p) => p.id !== state.profiles?.active).map((p): Command => ({
+      id: `profile:${p.id}`, title: `Switch to ${p.name}`, group: "Profile", run: async () => {
+        stopAddons();
+        await attempt(() => api.profileSwitch(p.id));
+        await refresh();
+      } })),
+    { id: "mode:light", title: "Light mode", group: "Appearance", run: () => { updateAppearance((a) => { a.changes.mode = "light"; }); endGesture(); } },
+    { id: "mode:dark", title: "Dark mode", group: "Appearance", run: () => { updateAppearance((a) => { a.changes.mode = "dark"; }); endGesture(); } },
+    { id: "mode:system", title: "Same mode as the system", group: "Appearance", keywords: "light dark auto", run: () => { updateAppearance((a) => { a.changes.mode = "system"; }); endGesture(); } },
+    ...installedThemes().themes.map((t): Command => ({ id: `theme:${t.id}`, title: `${t.doc.name ?? t.id} theme`, group: "Appearance", run: () => chooseTheme(t.id) })),
+    { id: "text:bigger", title: "Bigger text", group: "Appearance", shortcut: "Ctrl+=", keywords: "zoom larger font size", run: () => textSize(1) },
+    { id: "text:smaller", title: "Smaller text", group: "Appearance", shortcut: "Ctrl+-", keywords: "zoom font size", run: () => textSize(-1) },
+    { id: "text:reset", title: "Normal text size", group: "Appearance", shortcut: "Ctrl+0", keywords: "zoom reset font size", run: () => textSize(0) },
+    { id: "help:keys", title: "Keyboard shortcuts", group: "Help", keywords: "keys hotkeys", run: () => shortcutsDialog() },
+  ].filter((c): c is Command => c !== null);
+  if (q) {
+    cmds.push(
+      { id: "search", title: `Search for "${q}"`, group: "Search", run: () => go({ kind: "tasks", filter: { kind: "search", query: q } }) },
+      { id: "add", title: `Add task "${q}"`, group: "Create", run: () => editTask(null, { title: q }) },
+    );
+  }
+  return cmds;
+});
+
+const SHORTCUTS: [string, string][] = [
+  ["Ctrl+K", "Open the command bar"],
+  ["Ctrl+N", "New task"],
+  ["Ctrl+= / Ctrl+-", "Bigger or smaller text"],
+  ["Ctrl+0", "Normal text size"],
+  ["Alt+arrows", "On a calendar item: move it a day, or 15 minutes (a week in the month view)"],
+  ["Escape", "Close a dialog or the command bar"],
+  ["Tab, Shift+Tab", "Move between controls; the first stop skips to the page"],
+];
+
+function shortcutsDialog() {
+  return dialog("Keyboard shortcuts", [
+    h("table", { class: "shortcuts" },
+      h("tbody", {}, ...SHORTCUTS.map(([k, what]) => h("tr", {}, h("th", { scope: "row" }, h("kbd", {}, k)), h("td", {}, what))))),
+    h("p", { class: "hint" }, "On a Mac, use ⌘ instead of Ctrl."),
+  ], "Done", undefined, false);
+}
+
+addEventListener("keydown", (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (!mod || e.altKey) return;
+  const inDialog = !!document.querySelector("dialog[open]");
+  const key = e.key.toLowerCase();
+  if (key === "k" && !e.shiftKey) {
+    if (inDialog && !document.querySelector("dialog.command-bar[open]")) return;
+    e.preventDefault();
+    openCommandBar();
+  } else if (inDialog) {
+    return;
+  } else if (key === "n" && !e.shiftKey) {
+    e.preventDefault();
+    editTask(null);
+  } else if (key === "=" || key === "+") {
+    e.preventDefault();
+    textSize(1);
+  } else if (key === "-") {
+    e.preventDefault();
+    textSize(-1);
+  } else if (key === "0") {
+    e.preventDefault();
+    textSize(0);
+  }
+});
 
 attempt(async () => {
   await loadAppearance();

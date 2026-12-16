@@ -40,7 +40,7 @@ is merged.
   readable-color fixes, built-in themes, Appearance page with live preview,
   Undo, save/import/export, reset; light/dark/system; font, text size,
   roundness, spacing; sidebar side; start page.
-- [ ] **2. Accessibility on every screen and the command bar.** Audit and fix
+- [x] **2. Accessibility on every screen and the command bar.** Audit and fix
   every view and dialog; keyboard flow and focus; keyboard alternative to
   calendar drag; text scaling; Ctrl+K command bar with registrable commands;
   tests for all of it.
