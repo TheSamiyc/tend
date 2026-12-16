@@ -104,8 +104,8 @@ class SafPlugin(private val activity: Activity) : Plugin(activity) {
       val ownName = own?.substringAfterLast('/')
       val info = src.findFile("sync.json") ?: throw Exception("this isn't a tend sync folder (no sync.json)")
       copyIn(info, File(dir, "sync.json"))
-      // Snapshots, and side files such as shared AI keys ("keys/<id>.tend").
-      for (sub in listOf("devices", "keys")) {
+      // Snapshots, and side files: shared AI keys, layouts and the look ("keys/<id>.tend", ...).
+      for (sub in listOf("devices", "keys", "layouts", "look")) {
         val local = File(dir, sub)
         local.mkdirs()
         val seen = HashSet<String>()

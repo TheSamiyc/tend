@@ -17,7 +17,7 @@ import { assistantSetupDialog, renderAssistant } from "./assistant";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { DEFAULT_COLOR } from "./theme";
-import { apply as applyLook, chooseTheme, currentLook, endGesture, installedThemes, loadAppearance, setProfileColor, updateAppearance } from "./appearance";
+import { apply as applyLook, chooseTheme, currentLook, endGesture, flushAppearance, installedThemes, loadAppearance, setProfileColor, updateAppearance } from "./appearance";
 import { renderAppearance } from "./appearance-page";
 import { addWidgetDialog, renderDashboard, resetDashboard } from "./dashboard";
 import { bottomBar, changeLayout, layoutSnapshot, loadLayouts, navLayout, restoreLayout, type NavLayout } from "./layout";
@@ -87,6 +87,8 @@ export async function reloadAddons() {
 export async function refresh() {
   const [profiles, lists, tags, filters, goals] =
     await Promise.all([api.profiles(), api.lists(), api.tags(), api.filters(), api.goalsAll()]);
+  // A look change still waiting to be saved belongs to the profile that was open.
+  if (profiles.active !== state.profiles?.active) await flushAppearance();
   await Promise.all([loadReminderDefaults(), loadRecentReminders(), loadRunning(), loadLayouts(profiles.active)]);
   const switched = profiles.active !== addonsProfile;
   state.profiles = profiles;
@@ -785,6 +787,15 @@ setInterval(recheckReminders, 60_000);
 // Another device's edits arrived for the open profile.
 listen("data-changed", () => attempt(refresh));
 addEventListener("tend-data-changed", () => attempt(refresh));
+// Another device's layouts or look arrived through sync.
+listen("layout-changed", () => attempt(async () => {
+  if (state.profiles) await loadLayouts(state.profiles.active, true);
+  await refresh();
+}));
+listen("look-changed", () => attempt(async () => {
+  await loadAppearance();
+  await refresh();
+}));
 listen<SyncError[]>("sync-status", (e) => {
   const had = state.syncErrors.length;
   state.syncErrors = e.payload;

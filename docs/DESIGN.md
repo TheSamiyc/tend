@@ -172,6 +172,12 @@ Where things are is kept per profile and device type in the layout file
 (`src/layout.ts`): the Dashboard, Today's blocks, the sidebar's order, hidden
 views and names, the phone's bottom bar, and whether task details open as a
 popup or a side panel. A part that can't be read falls back to its default.
+The file also holds the profile's own look, if it has one, and `stamps`: when
+each part (`desktop.dashboard`, `phone.nav`, `look`…) last changed. Sync
+(`src-tauri/src/appearance.rs`, `follow`) merges the file with other devices'
+part by part, newest stamp first, and tells the window with `layout-changed`
+or `look-changed`. A computer and a phone have separate layouts; Appearance
+offers to copy the other one's.
 
 ## Checking a change
 

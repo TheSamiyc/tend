@@ -86,6 +86,36 @@ pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
                     }
                     Err(e) => errors.push(SyncError { profile: name.clone(), message: format!("AI keys: {e}") }),
                 }
+                // The look and this profile's layouts.
+                match crate::appearance::follow(&state.data_dir, &job) {
+                    Ok(done) => {
+                        #[cfg(target_os = "android")]
+                        if let (false, Some(remote)) = (done.written.is_empty(), &job.remote) {
+                            let files: Vec<String> = done.written.iter().map(|k| job.side_file(k)).collect();
+                            if let Err(e) = crate::android_sync::push_files(app, &job, remote, &files) {
+                                errors.push(SyncError { profile: name.clone(), message: e });
+                            }
+                        }
+                        if done.layouts_changed && job.profile_id == active {
+                            let _ = app.emit("layout-changed", ());
+                        }
+                        if done.look_changed {
+                            let _ = app.emit("look-changed", ());
+                        }
+                        if !done.problems.is_empty() {
+                            errors.push(SyncError {
+                                profile: name.clone(),
+                                message: format!(
+                                    "another device's layout or look couldn't be read: {}",
+                                    done.problems.join("; ")
+                                ),
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        errors.push(SyncError { profile: name.clone(), message: format!("Layout and look: {e}") })
+                    }
+                }
                 if let Err(e) = state.profiles.lock().unwrap().mark_synced(&job.profile_id) {
                     errors.push(SyncError { profile: name, message: e.to_string() });
                 }

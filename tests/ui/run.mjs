@@ -2565,6 +2565,65 @@ test("On a phone a bottom bar shows the chosen views, and More opens the rest", 
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("A profile can have a look of its own, which follows it when profiles switch", async () => {
+  const { page, errors } = await openDashboard(() => { window.__switchProfiles = true; });
+  await openAppearance(page);
+  await page.getByRole("group", { name: "This profile uses" }).getByLabel("A look of its own").check();
+  await page.getByRole("group", { name: "Light or dark" }).getByLabel("Dark").check();
+  await page.waitForFunction(() => document.documentElement.dataset.mode === "dark");
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("__mock.layout") ?? "{}").look?.changes?.mode === "dark");
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("__mock.layout")));
+  assert(typeof saved.stamps?.look === "string", JSON.stringify(saved.stamps));
+  // The app's own look wasn't touched.
+  assert(!(await page.evaluate(() => localStorage.getItem("__mock.appearance") ?? "")).includes("dark"), "app look unchanged");
+  // Work has no look of its own: it uses the app's (light) look; Home's comes back on switching back.
+  await page.getByRole("combobox", { name: "Profile" }).selectOption("p2");
+  await page.waitForFunction(() => document.documentElement.dataset.mode === "light");
+  await page.getByRole("combobox", { name: "Profile" }).selectOption("p1");
+  await page.waitForFunction(() => document.documentElement.dataset.mode === "dark");
+  await openAppearance(page);
+  assert(await page.getByRole("group", { name: "This profile uses" }).getByLabel("A look of its own").isChecked(), "own look shown");
+  await page.getByRole("group", { name: "This profile uses" }).getByLabel("The same look as tend").check();
+  await page.waitForFunction(() => document.documentElement.dataset.mode === "light");
+  await page.waitForFunction(() => !("look" in JSON.parse(localStorage.getItem("__mock.layout") ?? "{}")));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Layout changes are stamped per part, and another device's layouts and look arrive while tend is open", async () => {
+  const { page, errors } = await openDashboard();
+  await page.getByRole("button", { name: "Add widget" }).click();
+  const picker = page.locator("dialog[open]");
+  await picker.getByLabel(/^Goals/).check();
+  await picker.getByRole("button", { name: "Add" }).click();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("__mock.layout") ?? "{}").stamps?.["desktop.dashboard"]);
+  const stamps = await page.evaluate(() => JSON.parse(localStorage.getItem("__mock.layout")).stamps);
+  assert(Object.keys(stamps).join() === "desktop.dashboard", JSON.stringify(stamps));
+  // Sync wrote another device's dashboard into the file, then told tend.
+  await page.evaluate(() => {
+    localStorage.setItem("__mock.layout", JSON.stringify({ tend_layout: 1, desktop: { dashboard: [{ id: "t1", type: "timer", size: "m" }] } }));
+    window.__emit("layout-changed", null);
+  });
+  await page.waitForFunction(() => document.querySelectorAll(".widget").length === 1);
+  await page.locator('.widget[data-widget="timer"]').waitFor();
+  await page.evaluate(() => {
+    localStorage.setItem("__mock.appearance", JSON.stringify({ tend_appearance: 1, base: "minimal", changes: { mode: "dark" } }));
+    window.__emit("look-changed", null);
+  });
+  await page.waitForFunction(() => document.documentElement.dataset.mode === "dark");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A layout made on the phone can be used on the computer", async () => {
+  const { page, errors } = await openDashboard(() => {
+    window.__layout = JSON.stringify({ tend_layout: 1, phone: { dashboard: [{ id: "h1", type: "habits", size: "m" }] } });
+  });
+  await openAppearance(page);
+  await page.getByRole("button", { name: "Use the phone layout here" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Use it" }).click();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("__mock.layout") ?? "{}").desktop?.dashboard?.[0]?.type === "habits");
+  assert(errors.length === 0, errors.join("; "));
+});
+
 let failed = 0;
 // UI_TESTS=word runs only the tests whose name contains it.
 const only = process.env.UI_TESTS?.toLowerCase();

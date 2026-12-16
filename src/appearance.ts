@@ -6,6 +6,7 @@
 // Theme addons' CSS still loads after it, so it can override it as before.
 
 import { api } from "./api";
+import { onLayoutReplaced, profileLook, setProfileLook } from "./layout";
 import { applyAccent } from "./theme";
 import {
   BUILT_IN, checkTheme, DEFAULT_THEME, layer, resolve, Resolved, shownMode, themeCss, ThemeDoc,
@@ -36,7 +37,13 @@ export interface BrokenTheme {
 const APPEARANCE_VERSION = 1;
 const BOOT_KEY = "tend.boot";
 
+/** The look for the whole app (`appearance.json`). */
 let appearance: Appearance = { base: DEFAULT_THEME, changes: {} };
+/** The open profile's own look, if it has one (kept in its layout file). */
+let own: Appearance | null = null;
+/** The look in use: the profile's own, or the app's. */
+const get = (): Appearance => own ?? appearance;
+const set = (a: Appearance) => { if (own) own = a; else appearance = a; };
 let themes: ThemeEntry[] = builtIns();
 let broken: BrokenTheme[] = [];
 let resolved: Resolved = resolve(BUILT_IN[DEFAULT_THEME]);
@@ -58,7 +65,41 @@ export function currentLook(): Resolved {
 }
 
 export function currentAppearance(): Readonly<Appearance> {
-  return appearance;
+  return get();
+}
+
+/** Whether the open profile has a look of its own. */
+export const hasOwnLook = () => own !== null;
+
+/** The open profile's own look from its layout file (null: the app's). Call when layouts load. */
+export function useProfileLook(look: unknown) {
+  const next = cleanAppearance(look);
+  // Undo puts the layout file back with the look it already shows: nothing to do.
+  if (JSON.stringify(next) === JSON.stringify(own)) return;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  own = next;
+  undoStack.length = 0;
+  recompute();
+}
+
+/** Give the open profile its own look (starting as the app's), or go back to the app's. */
+export async function setOwnLook(on: boolean) {
+  own = on ? JSON.parse(JSON.stringify(appearance)) : null;
+  undoStack.length = 0;
+  recompute();
+  await setProfileLook(own);
+}
+
+function cleanAppearance(raw: unknown): Appearance | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as { base?: unknown; changes?: unknown };
+  const base = typeof r.base === "string" && themes.some((t) => t.id === r.base) ? r.base : DEFAULT_THEME;
+  try {
+    return { base, changes: r.changes === undefined ? {} : checkTheme(r.changes, false).theme };
+  } catch {
+    return { base, changes: {} };
+  }
 }
 
 export function installedThemes(): { themes: ThemeEntry[]; broken: BrokenTheme[] } {
@@ -117,7 +158,8 @@ export async function loadAppearance() {
 }
 
 function recompute() {
-  resolved = resolve(layer(themeDoc(appearance.base), appearance.changes));
+  const a = get();
+  resolved = resolve(layer(themeDoc(a.base), a.changes));
   apply();
   for (const fn of listeners) fn();
 }
@@ -163,15 +205,15 @@ export function apply() {
  * `endGesture` when the gesture ends.
  */
 export function updateAppearance(change: (a: Appearance) => void) {
-  if (!gesture) undoStack.push(JSON.stringify(appearance));
+  if (!gesture) undoStack.push(JSON.stringify(get()));
   if (undoStack.length > 50) undoStack.shift();
   gesture = true;
-  const next: Appearance = JSON.parse(JSON.stringify(appearance));
+  const next: Appearance = JSON.parse(JSON.stringify(get()));
   change(next);
-  appearance = {
+  set({
     base: themes.some((t) => t.id === next.base) ? next.base : DEFAULT_THEME,
     changes: checkTheme(next.changes, false).theme,
-  };
+  });
   recompute();
   scheduleSave();
 }
@@ -185,7 +227,7 @@ export function undoAppearance() {
   const prev = undoStack.pop();
   if (!prev) return;
   gesture = false;
-  appearance = JSON.parse(prev);
+  set(JSON.parse(prev));
   recompute();
   scheduleSave();
 }
@@ -194,7 +236,7 @@ export function undoAppearance() {
 export function restoreAppearance(json: string) {
   gesture = false;
   const a = JSON.parse(json) as Appearance;
-  appearance = { base: themes.some((t) => t.id === a.base) ? a.base : DEFAULT_THEME, changes: checkTheme(a.changes, false).theme };
+  set({ base: themes.some((t) => t.id === a.base) ? a.base : DEFAULT_THEME, changes: checkTheme(a.changes, false).theme });
   recompute();
   scheduleSave();
 }
@@ -217,8 +259,13 @@ function scheduleSave() {
 export async function saveNow() {
   clearTimeout(saveTimer);
   saveTimer = undefined;
-  const text = JSON.stringify({ tend_appearance: APPEARANCE_VERSION, ...appearance }, null, 2);
   try {
+    if (own) {
+      await setProfileLook(own);
+      return;
+    }
+    // When it changed, so the newest look wins on the person's other devices.
+    const text = JSON.stringify({ tend_appearance: APPEARANCE_VERSION, ...appearance, updated: new Date().toISOString() }, null, 2);
     await api.appearanceSet(text);
   } catch (e) {
     // The look still shows; say why it wasn't kept.
@@ -227,14 +274,24 @@ export async function saveNow() {
   }
 }
 
+/** Save a change that is still waiting (before another profile's layouts load). */
+export async function flushAppearance() {
+  if (saveTimer) await saveNow();
+}
+
+// Each profile's layout file says whether it has a look of its own.
+onLayoutReplaced(() => useProfileLook(profileLook()));
+
 addEventListener("pagehide", () => { if (saveTimer) saveNow(); });
 
 /** Add a theme file to the themes folder and reload the list. Returns its id. */
 export async function addThemeFile(fileId: string, doc: ThemeDoc): Promise<string> {
   await api.themeWrite(fileId, JSON.stringify(doc, null, 2));
   const keep = JSON.stringify(appearance);
+  const keepOwn = JSON.stringify(own);
   await loadAppearance();
   appearance = JSON.parse(keep);
+  own = JSON.parse(keepOwn);
   recompute();
   return `file:${fileId}`;
 }
@@ -244,8 +301,10 @@ export async function removeThemeFile(id: string) {
   await api.themeDelete(id.replace(/^file:/, ""));
   const keep: Appearance = JSON.parse(JSON.stringify(appearance));
   if (keep.base === id) keep.base = DEFAULT_THEME;
+  const keepOwn: Appearance | null = own && { ...own, base: own.base === id ? DEFAULT_THEME : own.base };
   await loadAppearance();
   appearance = keep;
+  own = keepOwn;
   recompute();
   scheduleSave();
 }
