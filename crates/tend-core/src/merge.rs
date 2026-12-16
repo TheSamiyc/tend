@@ -162,6 +162,11 @@ pub(crate) const TABLES: &[Table] = &[
         cols: &["habit_id", "date", "value", "note", "created_at", "deleted"],
         required: &["habit_id", "date", "created_at"],
     },
+    Table {
+        name: "time_entries",
+        cols: &["task_id", "note", "kind", "start", "end", "planned", "created_at", "deleted"],
+        required: &["kind", "start", "created_at"],
+    },
 ];
 
 /// Tasks' tags travel as one field holding the sorted list.

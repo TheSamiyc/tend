@@ -21,6 +21,7 @@ pub mod sync;
 pub mod tasks;
 pub mod templates;
 mod time;
+pub mod timer;
 
 /// Parse a stored date or date-time (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`).
 pub fn time_parse(s: &str) -> Result<chrono::NaiveDateTime> {
@@ -46,3 +47,4 @@ pub use store::Store;
 pub use sync::{SyncConflict, SyncDevice, SyncReport, SyncRun};
 pub use tasks::{Completion, List, Task, TaskInput};
 pub use templates::{Template, TemplateSpec};
+pub use timer::{TimeEntry, TimeEntryInput, TimeKind, TimerStart, MAX_PLANNED_MINUTES};

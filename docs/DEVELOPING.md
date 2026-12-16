@@ -133,6 +133,27 @@ A habit with `remind_at` reminds on its due days at that time, key
 `habit:<id>:<date>`, until the day is done. Archived habits are hidden and
 their history kept.
 
+### Time tracking and focus
+
+Timers, typed-in time, focus sessions and their breaks are all rows in
+`time_entries` (`crates/tend-core/src/timer.rs`), `kind` `track`, `focus` or
+`break`. Unlike the rest of the data, `start` and `end` are UTC instants
+(`2026-12-16T03:00:00Z`), so a duration stays right across daylight-saving
+changes and devices in other zones agree on when a timer started; reading by
+day (`time_entries_between`) uses this device's local days. Inputs accept a
+UTC instant or a local `YYYY-MM-DDTHH:MM`.
+
+A running timer has no `end`, and only one runs per profile: starting one
+stops the one running. If two devices each started one before syncing, the
+merge keeps the latest running and ends the others where it began
+(`repair_timers`). A focus session or break has a `planned` length (1 to 240
+minutes); once that has passed it counts as ended at its planned end, and the
+reminders include a notice at that time (key `focus:<id>`), so the desktop loop
+and Android's scheduled plan both show it with no extra machinery. Stopping a
+session early drops the notice. Breaks don't count as time spent. Focus,
+short and long break lengths and how many sessions come before a long break
+are kept per device (`localStorage`, key `tend.focus`).
+
 ## Reminders
 
 `tend-core`'s `due_reminders` decides what is due; `src-tauri/src/reminders.rs`
@@ -249,7 +270,8 @@ claude mcp add tend -- "C:\Program Files\tend\tend.exe" --mcp
 Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filter`, with a `sort`), `list_filters`, `list_templates`, `use_template`, `list_lists`, `create_list`,
 `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
 `create_event`, `update_event`, `delete_event`, `search`, `list_habits`,
-`log_habit`, `create_habit`. Every tool takes an optional
+`log_habit`, `create_habit`, `get_timer`, `start_timer`, `stop_timer`,
+`list_time_entries`, `log_time`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.
 
 Only profiles with "Let Claude see this profile" are visible; others act as

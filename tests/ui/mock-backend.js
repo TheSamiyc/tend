@@ -34,6 +34,21 @@
   const habit = (id, name, kind, target, unit, rrule) => ({
     id, name, kind, target, unit, color: null, remind_at: null, archived: false, rrule, created_at: "x",
   });
+  // Time entries keep UTC instants like the real thing.
+  const iso = (d) => d.toISOString().replace(/\.\d+Z$/, "Z");
+  const todayAt = (hh, mm) => iso(new Date(today.getFullYear(), today.getMonth(), today.getDate(), hh, mm));
+  const taskTitle = (id) => db.tasks.find((t) => t.id === id)?.title ?? null;
+  const withSeconds = (e) => ({
+    ...e, task_title: taskTitle(e.task_id),
+    seconds: Math.max(0, Math.floor(((e.end ? Date.parse(e.end) : Date.now()) - Date.parse(e.start)) / 1000)),
+  });
+  const settle = () => {
+    for (const e of db.time) {
+      if (!e.end && e.planned && Date.parse(e.start) + e.planned * 60000 <= Date.now()) e.end = iso(new Date(Date.parse(e.start) + e.planned * 60000));
+    }
+  };
+  const runningEntry = () => { settle(); return db.time.find((e) => !e.end && !e.deleted); };
+  const localTime = (s) => (s.endsWith("Z") ? s : iso(new Date(s)));
   const db = {
     profiles: { active: "p1", profiles: [profile("p1", "Home", window.__homeSync ?? "synced"), profile("p2", "Work", "local")] },
     tasks: [{
@@ -45,6 +60,12 @@
     }],
     filters: [],
     templates: [],
+    // A morning's work on "Water plants" and a focus session, unless a test
+    // sets window.__noTime; window.__running starts a timer (minutes ago).
+    time: window.__noTime ? [] : [
+      { id: "te1", task_id: "t1", note: "", kind: "track", start: todayAt(0, 5), end: todayAt(0, 50), planned: null },
+      { id: "te2", task_id: null, note: "Planning", kind: "focus", start: todayAt(0, 55), end: todayAt(1, 20), planned: 25 },
+    ],
     habits: window.__noHabits ? [] : [
       { habit: habit("h1", "Drink water", "count", 8, "glasses", "FREQ=DAILY"), values: { [daysBack(1)]: 8, [daysBack(2)]: 8, [ymd]: 3 }, best: 5, rate: 0.6 },
       { habit: habit("h2", "Stretch", "check", 1, "", "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"), values: {} },
@@ -56,6 +77,10 @@
       { key: `event:e1:${ymd}T09:00`, title: "Standup", body: "Starts at 9:00 AM", at: `${ymd}T08:50`, kind: "event", item_id: "e1", item_when: `${ymd}T09:00` },
     ],
   };
+  if (window.__running) {
+    db.time.push({ id: "run", task_id: "t3", note: "", kind: window.__running.kind ?? "track",
+      start: iso(new Date(Date.now() - window.__running.minutes * 60000)), end: null, planned: window.__running.planned ?? null });
+  }
   const handlers = {
     profiles: () => db.profiles,
     lists: () => [],
@@ -185,6 +210,40 @@
       if (value === null) delete x.values[date]; else x.values[date] = x.habit.kind === "check" ? (value > 0 ? 1 : 0) : value;
       return dayOf(x, date);
     },
+    timer_running: () => { const e = runningEntry(); return e ? withSeconds(e) : null; },
+    timer_start: ({ input }) => {
+      const now = iso(new Date());
+      const r = runningEntry();
+      if (r) r.end = now;
+      const e = { id: `te${db.time.length + 1}`, task_id: input.task_id, note: input.note, kind: input.kind, start: now, end: null, planned: input.planned };
+      db.time.push(e);
+      return withSeconds(e);
+    },
+    timer_stop: () => {
+      const r = runningEntry();
+      if (!r) return null;
+      r.end = iso(new Date());
+      return withSeconds(r);
+    },
+    time_entries: ({ from, to }) => {
+      settle();
+      const day = (s) => { const d = new Date(s); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+      return db.time.filter((e) => !e.deleted && day(e.start) >= from && day(e.start) < to)
+        .sort((a, b) => a.start.localeCompare(b.start)).map(withSeconds);
+    },
+    time_entry_add: ({ input }) => {
+      const e = { id: `te${db.time.length + 1}`, task_id: input.task_id, note: input.note, kind: "track", start: localTime(input.start), end: localTime(input.end), planned: null };
+      db.time.push(e);
+      return withSeconds(e);
+    },
+    time_entry_update: ({ id, input }) => {
+      const e = db.time.find((x) => x.id === id);
+      Object.assign(e, { task_id: input.task_id, note: input.note, start: localTime(input.start), end: e.end ? localTime(input.end) : null });
+      return withSeconds(e);
+    },
+    time_entry_delete: ({ id }) => { db.time.find((x) => x.id === id).deleted = true; return null; },
+    time_entry_restore: ({ id }) => { db.time.find((x) => x.id === id).deleted = false; return null; },
+    time_on_task: ({ id }) => db.time.filter((e) => !e.deleted && e.task_id === id && e.kind !== "break").map(withSeconds).reduce((n, e) => n + e.seconds, 0),
     // Records how many addon frames were still running when the switch happened.
     profile_switch: () => { window.__framesAtSwitch = document.querySelectorAll("#addon-host iframe").length; return db.profiles; },
   };

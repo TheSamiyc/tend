@@ -213,6 +213,55 @@ fn habit_days(state: State<AppState>, id: String, from: String, to: String) -> R
 }
 
 #[tauri::command]
+fn timer_running(state: State<AppState>) -> Res<Option<tend_core::TimeEntry>> {
+    state.store.lock().unwrap().running_timer()
+}
+
+#[tauri::command]
+fn timer_start(state: State<AppState>, input: tend_core::TimerStart) -> Res<tend_core::TimeEntry> {
+    write(&state, |s| s.start_timer(input))
+}
+
+#[tauri::command]
+fn timer_stop(state: State<AppState>) -> Res<Option<tend_core::TimeEntry>> {
+    write(&state, |s| s.stop_timer())
+}
+
+#[tauri::command]
+fn time_entries(state: State<AppState>, from: String, to: String) -> Res<Vec<tend_core::TimeEntry>> {
+    state.store.lock().unwrap().time_entries_between(&from, &to)
+}
+
+#[tauri::command]
+fn time_entry_add(state: State<AppState>, input: tend_core::TimeEntryInput) -> Res<tend_core::TimeEntry> {
+    write(&state, |s| s.add_time_entry(input))
+}
+
+#[tauri::command]
+fn time_entry_update(
+    state: State<AppState>,
+    id: String,
+    input: tend_core::TimeEntryInput,
+) -> Res<tend_core::TimeEntry> {
+    write(&state, |s| s.update_time_entry(&id, input))
+}
+
+#[tauri::command]
+fn time_entry_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_time_entry(&id))
+}
+
+#[tauri::command]
+fn time_entry_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_time_entry(&id))
+}
+
+#[tauri::command]
+fn time_on_task(state: State<AppState>, id: String) -> Res<i64> {
+    state.store.lock().unwrap().time_on_task(&id)
+}
+
+#[tauri::command]
 fn templates(state: State<AppState>) -> Res<Vec<Template>> {
     state.store.lock().unwrap().templates()
 }
@@ -795,6 +844,15 @@ pub fn run() {
             habit_restore,
             habit_log,
             habit_days,
+            timer_running,
+            timer_start,
+            timer_stop,
+            time_entries,
+            time_entry_add,
+            time_entry_update,
+            time_entry_delete,
+            time_entry_restore,
+            time_on_task,
             reminders_recent,
             reminder_snooze,
             reminder_dismiss,
