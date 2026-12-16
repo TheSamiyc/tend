@@ -50,7 +50,33 @@ export type FontKey = keyof typeof FONTS;
 export const LIMITS = {
   fontSize: { min: 12, max: 22, default: 14 },
   radius: { min: 0, max: 20, default: 8 },
+  /** An element kind's text size, in percent of the base size. */
+  scale: { min: 80, max: 160, default: 100 },
 };
+
+/**
+ * Kinds of element whose look can be changed on their own (from Edit mode, or
+ * a theme's "elements"): a change applies to every element of that kind.
+ */
+export const ELEMENTS = {
+  headings: { label: "Headings", selector: "main h1, main h2, main h3, .widget-head h2", color: true, radius: false },
+  sidebar: { label: "Sidebar", selector: ".sidebar, .bottom-bar", color: true, radius: true },
+  tasks: { label: "Task and habit rows", selector: ".task-list, .widget-list, .habit-list", color: true, radius: true },
+  widgets: { label: "Widgets and cards", selector: ".widget, .chart-card, .tile, .today-block", color: true, radius: true },
+  buttons: { label: "Buttons", selector: "button.primary, button.ghost", color: false, radius: true },
+} as const;
+export type ElementKind = keyof typeof ELEMENTS;
+export const ELEMENT_KINDS = Object.keys(ELEMENTS) as ElementKind[];
+
+/** How one kind of element differs from the rest. Every part is optional. */
+export interface ElementStyle {
+  font?: string;
+  /** Text size in percent of the base size. */
+  size?: number;
+  /** Text color; moved until it reads on the background and panels, in each mode. */
+  color?: string;
+  radius?: number;
+}
 
 /**
  * A theme as written in a file, or the person's own changes on top of one.
@@ -70,6 +96,7 @@ export interface ThemeDoc {
   shape?: { radius?: number };
   density?: Density;
   layout?: { sidebar?: SidebarSide; start?: StartPage };
+  elements?: Partial<Record<ElementKind, ElementStyle>>;
 }
 
 /** A theme with every part filled in, ready to show. */
@@ -82,6 +109,8 @@ export interface Resolved {
   radius: number;
   density: Density;
   layout: { sidebar: SidebarSide; start: StartPage };
+  /** Per kind of element; colors already readable, per mode. */
+  elements: Partial<Record<ElementKind, { font?: string; size?: number; radius?: number; color?: { light: string; dark: string } }>>;
   /** Colors that were changed so they stay readable, in plain words. */
   fixes: string[];
 }
@@ -175,7 +204,7 @@ export function checkTheme(input: unknown, whole = true): Checked {
   if (!isObj(input)) throw new Error("A theme must be a JSON object, like { \"tend_theme\": 1, ... }.");
   const notes: string[] = [];
   const out: ThemeDoc = {};
-  const known = new Set(["tend_theme", "name", "author", "description", "mode", "colors", "accent", "font", "shape", "density", "layout", "$schema"]);
+  const known = new Set(["tend_theme", "name", "author", "description", "mode", "colors", "accent", "font", "shape", "density", "layout", "elements", "$schema"]);
 
   if (whole) {
     const v = input.tend_theme;
@@ -275,6 +304,45 @@ export function checkTheme(input: unknown, whole = true): Checked {
     }
   }
 
+  if (input.elements !== undefined) {
+    if (!isObj(input.elements)) notes.push(`"elements" must be an object.`);
+    else {
+      const els: NonNullable<ThemeDoc["elements"]> = {};
+      for (const [kind, raw] of Object.entries(input.elements)) {
+        if (!(kind in ELEMENTS)) { notes.push(`"elements.${kind}" isn't a kind of element; use ${ELEMENT_KINDS.join(", ")}.`); continue; }
+        const k = kind as ElementKind;
+        if (!isObj(raw)) { notes.push(`"elements.${k}" must be an object.`); continue; }
+        const e: ElementStyle = {};
+        for (const key of Object.keys(raw)) {
+          if (!["font", "size", "color", "radius"].includes(key)) notes.push(`"elements.${k}.${key}" isn't something tend can change.`);
+        }
+        if (raw.font !== undefined) {
+          const f = cleanFont(raw.font);
+          if (f) e.font = f; else notes.push(`"elements.${k}.font" must be one of ${Object.keys(FONTS).join(", ")} or a font's name.`);
+        }
+        if (raw.size !== undefined) {
+          if (typeof raw.size !== "number" || !Number.isFinite(raw.size)) notes.push(`"elements.${k}.size" must be a percent, like 120.`);
+          else {
+            e.size = clamp(Math.round(raw.size), LIMITS.scale.min, LIMITS.scale.max);
+            if (e.size !== raw.size) notes.push(`"elements.${k}.size" ${raw.size} was changed to ${e.size} (tend allows ${LIMITS.scale.min} to ${LIMITS.scale.max}).`);
+          }
+        }
+        if (raw.color !== undefined) {
+          const c = ELEMENTS[k].color ? cleanColor(raw.color) : null;
+          if (c) e.color = c;
+          else notes.push(ELEMENTS[k].color ? `"elements.${k}.color" must be a hex color like "#1d1d1b".` : `"elements.${k}" can't have its own color.`);
+        }
+        if (raw.radius !== undefined) {
+          if (!ELEMENTS[k].radius) notes.push(`"elements.${k}" can't have its own roundness.`);
+          else if (typeof raw.radius !== "number" || !Number.isFinite(raw.radius)) notes.push(`"elements.${k}.radius" must be a number of pixels.`);
+          else e.radius = clamp(Math.round(raw.radius), LIMITS.radius.min, LIMITS.radius.max);
+        }
+        if (Object.keys(e).length) els[k] = e;
+      }
+      if (Object.keys(els).length) out.elements = els;
+    }
+  }
+
   for (const k of Object.keys(input)) if (!known.has(k)) notes.push(`"${k}" isn't part of a tend theme, so it was left out.`);
   return { theme: out, notes };
 }
@@ -295,6 +363,14 @@ export function layer(under: ThemeDoc, over: ThemeDoc): ThemeDoc {
   if (under.font || over.font) out.font = { ...under.font, ...over.font };
   if (under.shape || over.shape) out.shape = { ...under.shape, ...over.shape };
   if (under.layout || over.layout) out.layout = { ...under.layout, ...over.layout };
+  if (under.elements || over.elements) {
+    const els: NonNullable<ThemeDoc["elements"]> = {};
+    for (const k of ELEMENT_KINDS) {
+      const e = { ...under.elements?.[k], ...over.elements?.[k] };
+      if (Object.keys(e).length) els[k] = e;
+    }
+    out.elements = els;
+  }
   return out;
 }
 
@@ -316,6 +392,28 @@ export function resolve(doc: ThemeDoc): Resolved {
   const single = hasLight !== hasDark ? fill(null) : null;
   const palettes = { light: single ?? fill("light"), dark: single ?? fill("dark") };
   const family = doc.font?.family && cleanFont(doc.font.family) ? doc.font.family : "system";
+  const elements: Resolved["elements"] = {};
+  for (const k of ELEMENT_KINDS) {
+    const e = doc.elements?.[k];
+    if (!e) continue;
+    const r: Resolved["elements"][ElementKind] = {};
+    if (e.font && cleanFont(e.font)) r.font = e.font;
+    if (typeof e.size === "number") r.size = clamp(e.size, LIMITS.scale.min, LIMITS.scale.max);
+    if (typeof e.radius === "number" && ELEMENTS[k].radius) r.radius = clamp(e.radius, LIMITS.radius.min, LIMITS.radius.max);
+    const c = e.color && ELEMENTS[k].color ? parseColor(e.color) : null;
+    if (c) {
+      const fix = (m: "light" | "dark") => {
+        const p = palettes[m];
+        const bgs = [parseColor(p.bg)!, parseColor(p.panel)!];
+        if (bgs.every((b) => contrast(c, b) >= AA)) return hex(c);
+        const fixed = hex(strengthen(c, bgs, AA));
+        fixes.push(`${ELEMENTS[k].label} text in ${m} mode was ${isDark(p) ? "lightened" : "darkened"} (${hex(c)} → ${fixed}) so it reads on the background.`);
+        return fixed;
+      };
+      r.color = { light: fix("light"), dark: fix("dark") };
+    }
+    if (Object.keys(r).length) elements[k] = r;
+  }
   return {
     name: doc.name ?? "Untitled theme",
     mode: doc.mode ?? "system",
@@ -325,6 +423,7 @@ export function resolve(doc: ThemeDoc): Resolved {
     radius: clamp(doc.shape?.radius ?? LIMITS.radius.default, LIMITS.radius.min, LIMITS.radius.max),
     density: doc.density ?? "comfortable",
     layout: { sidebar: doc.layout?.sidebar ?? "left", start: doc.layout?.start ?? "dashboard" },
+    elements,
     fixes: [...new Set(fixes)],
   };
 }
@@ -414,9 +513,32 @@ export function themeVars(r: Resolved, mode: "light" | "dark"): Record<string, s
   return vars;
 }
 
+/** Sizes that follow the text size, set again inside an element kind with its own size. */
+const TEXT_VARS = "--text-2xs: calc(var(--font-size) * 11 / 14); --text-xs: calc(var(--font-size) * 12 / 14); " +
+  "--text-sm: calc(var(--font-size) * 13 / 14); --text-base: var(--font-size); --text-lg: calc(var(--font-size) * 16 / 14); " +
+  "--text-xl: calc(var(--font-size) * 18 / 14); --text-2xl: calc(var(--font-size) * 22 / 14); " +
+  "--icon: max(var(--icon-min), calc(var(--font-size) * 18 / 14));";
+
+/** The rules for element kinds with their own look. */
+export function elementCss(r: Resolved, mode: "light" | "dark"): string {
+  const out: string[] = [];
+  for (const k of ELEMENT_KINDS) {
+    const e = r.elements[k];
+    if (!e) continue;
+    const decl: string[] = [];
+    if (e.font) decl.push(`--font: ${fontStack(e.font)}; font-family: var(--font);`);
+    if (e.size && e.size !== 100) decl.push(`--font-size: ${Math.round(r.font.size * e.size) / 100}px; ${TEXT_VARS} font-size: var(--font-size);`);
+    if (e.color) decl.push(`--text: ${e.color[mode]}; color: var(--text);`);
+    if (e.radius !== undefined) decl.push(`--radius: ${e.radius}px; --radius-sm: max(0px, calc(var(--radius) - 2px)); --radius-lg: calc(var(--radius) + 4px);`);
+    if (decl.length) out.push(`${ELEMENTS[k].selector} { ${decl.join(" ")} }`);
+  }
+  return out.join("\n");
+}
+
 /** The style sheet for a resolved theme in one mode. */
 export function themeCss(r: Resolved, mode: "light" | "dark"): string {
-  return `:root {\n${Object.entries(themeVars(r, mode)).map(([k, v]) => `  ${k}: ${v};`).join("\n")}\n}\n`;
+  const els = elementCss(r, mode);
+  return `:root {\n${Object.entries(themeVars(r, mode)).map(([k, v]) => `  ${k}: ${v};`).join("\n")}\n}\n${els ? `${els}\n` : ""}`;
 }
 
 /** The theme as a file: every part written out, so it looks the same anywhere. */
@@ -433,7 +555,19 @@ export function toFile(r: Resolved, meta: { name: string; author?: string; descr
     shape: { radius: r.radius },
     density: r.density,
     layout: { ...r.layout },
+    ...(Object.keys(r.elements).length ? { elements: fileElements(r) } : {}),
   };
+}
+
+/** Element styles as written in a file: one color (the light one, as the person chose it, is fixed again on load). */
+function fileElements(r: Resolved): NonNullable<ThemeDoc["elements"]> {
+  const out: NonNullable<ThemeDoc["elements"]> = {};
+  for (const k of ELEMENT_KINDS) {
+    const e = r.elements[k];
+    if (!e) continue;
+    out[k] = { ...(e.font ? { font: e.font } : {}), ...(e.size ? { size: e.size } : {}), ...(e.radius !== undefined ? { radius: e.radius } : {}), ...(e.color ? { color: e.color.light } : {}) };
+  }
+  return out;
 }
 
 /** A file name for a theme called `name`, not already in `taken`. */

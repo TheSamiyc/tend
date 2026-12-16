@@ -8,14 +8,20 @@
 
 import { api, type GoalStatus, type HabitStatus, type Note, type Occurrence, type Task, type TimeEntry } from "./api";
 import {
-  addDays, announce, attempt, chooseDialog, closeDialogOf, dialog, field, friendlyDue, h, isOverdue, isPhone, parseLocal,
+  addDays, announce, attempt, chooseDialog, closeDialogOf, dialog, field, friendlyDue, h, isOverdue, parseLocal,
   startOfDay, startOfWeek, toast, uid, ymd,
 } from "./dom";
 import { editEvent, showCalendarDay } from "./calendar";
 import { editGoal } from "./goals";
 import { icon } from "./icons";
 import { COUNT_STEPS, TIME_STEPS, buckets, columns, dur, rangeDates, rows, type RangeId } from "./insights";
-import { openView, profileId, refresh } from "./main";
+import { openView, refresh } from "./main";
+import {
+  MAX_WIDGETS, changeLayout, checkItems, deviceLayout, onLayoutReplaced,
+  type Surface, type WidgetConfig, type WidgetItem, type WidgetSize,
+} from "./layout";
+import { isEditing, remember } from "./editmode";
+import type { ElementKind } from "./theme-file";
 import { renderMarkdown, toggleLine } from "./markdown";
 import { newNote } from "./notes";
 import { editTask, parseQuickAdd } from "./tasks";
@@ -23,14 +29,13 @@ import { clock, runningTimer, secondsOf, startTimer, stopTimer } from "./timer";
 
 // ---- widget types ----
 
+export type { WidgetConfig, WidgetItem, WidgetSize } from "./layout";
 /** Small: one column. Medium: two. Wide: the whole row. On a phone all are the whole row. */
-export type WidgetSize = "s" | "m" | "l";
 export const SIZE_LABELS: Record<WidgetSize, string> = { s: "Small", m: "Medium", l: "Wide" };
-
-export type WidgetConfig = Record<string, unknown>;
+const SIZES: WidgetSize[] = ["s", "m", "l"];
 
 export interface WidgetContext {
-  /** This widget's id on the Dashboard. */
+  /** This widget's id on its page. */
   id: string;
   config: WidgetConfig;
   size: WidgetSize;
@@ -58,6 +63,8 @@ export interface WidgetType<D = unknown> {
   view: (data: D, ctx: WidgetContext) => Node;
   /** The heading, when it depends on the settings. */
   heading?: (config: WidgetConfig) => string;
+  /** Pages it can go on; both when left out. */
+  surfaces?: Surface[];
 }
 
 const types = new Map<string, WidgetType<unknown>>();
@@ -67,19 +74,11 @@ export function registerWidget<D>(def: WidgetType<D>) {
   types.set(def.type, def as WidgetType<unknown>);
 }
 
-export function widgetTypes(): WidgetType<unknown>[] {
-  return [...types.values()];
+export function widgetTypes(surface: Surface = "dashboard"): WidgetType<unknown>[] {
+  return [...types.values()].filter((t) => !t.surfaces || t.surfaces.includes(surface));
 }
 
-// ---- layout ----
-
-export interface WidgetItem { id: string; type: string; size: WidgetSize; config: WidgetConfig }
-type Device = "desktop" | "phone";
-interface LayoutDoc { tend_layout: 1; desktop?: { dashboard?: WidgetItem[] }; phone?: { dashboard?: WidgetItem[] } }
-
-const LAYOUT_VERSION = 1;
-const MAX_WIDGETS = 40;
-const device: Device = isPhone ? "phone" : "desktop";
+// ---- layouts of the Dashboard and Today ----
 
 export const DEFAULT_DASHBOARD: Omit<WidgetItem, "id">[] = [
   { type: "quick-add", size: "l", config: {} },
@@ -90,151 +89,182 @@ export const DEFAULT_DASHBOARD: Omit<WidgetItem, "id">[] = [
   { type: "month", size: "s", config: {} },
 ];
 
-const defaults = (): WidgetItem[] => DEFAULT_DASHBOARD.map((w) => ({ ...w, id: w.type, config: { ...w.config } }));
+/** Today's own parts, drawn by the Today view itself. */
+export const TODAY_PARTS: Record<string, { title: string; description: string; kind: ElementKind }> = {
+  "today:quick-add": { title: "Add a task", description: "The box to type a new task.", kind: "widgets" },
+  "today:tasks": { title: "Tasks due today", description: "Overdue, due today and started tasks.", kind: "tasks" },
+};
 
-/**
- * Keep the widgets that make sense: a known size, a unique id, settings that
- * are an object. Unknown types are kept (an addon may be off for now) and
- * shown as such, so turning an addon off never loses where its widget was.
- */
-export function checkDashboard(input: unknown): WidgetItem[] | null {
-  if (!Array.isArray(input)) return null;
-  const seen = new Set<string>();
-  const out: WidgetItem[] = [];
-  for (const w of input.slice(0, MAX_WIDGETS)) {
-    if (!w || typeof w !== "object") continue;
-    const { id, type, size, config } = w as Record<string, unknown>;
-    if (typeof id !== "string" || !id || id.length > 64 || seen.has(id) || typeof type !== "string" || !type || type.length > 120) continue;
-    seen.add(id);
-    out.push({
-      id, type,
-      size: size === "s" || size === "m" || size === "l" ? size : "s",
-      config: config && typeof config === "object" && !Array.isArray(config) ? config as WidgetConfig : {},
-    });
-  }
-  return out;
+const DEFAULTS: Record<Surface, () => WidgetItem[]> = {
+  dashboard: () => DEFAULT_DASHBOARD.map((w) => ({ ...w, id: w.type, config: { ...w.config } })),
+  today: () => Object.keys(TODAY_PARTS).map((type) => ({ id: type.replace(":", "-"), type, size: "l", config: {} })),
+};
+
+const PAGE: Record<Surface, string> = { dashboard: "the Dashboard", today: "Today" };
+
+/** The open profile's blocks for the Dashboard or Today, on this kind of device. */
+export function surfaceItems(s: Surface): WidgetItem[] {
+  return checkItems(deviceLayout()[s]) ?? DEFAULTS[s]();
 }
 
-let doc: LayoutDoc = { tend_layout: LAYOUT_VERSION };
-let docProfile: string | null = null;
-
-async function loadDoc() {
-  if (docProfile === profileId()) return;
-  const text = await api.layoutGet().catch(() => "");
-  let parsed: unknown = null;
-  try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
-  doc = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-    ? { ...(parsed as LayoutDoc), tend_layout: LAYOUT_VERSION } : { tend_layout: LAYOUT_VERSION };
-  docProfile = profileId();
-  cache.clear();
-}
-
-/** The open profile's Dashboard on this kind of device. */
+/** The Dashboard's widgets. */
 export async function dashboard(): Promise<WidgetItem[]> {
-  await loadDoc();
-  return checkDashboard(doc[device]?.dashboard) ?? defaults();
+  return surfaceItems("dashboard");
 }
 
-async function saveDashboard(items: WidgetItem[]) {
-  doc = { ...doc, [device]: { ...doc[device], dashboard: items } };
-  await attempt(() => api.layoutSet(JSON.stringify(doc, null, 2)));
-}
-
-/** Change the Dashboard and draw it again. */
-async function change(fn: (items: WidgetItem[]) => WidgetItem[]) {
-  const next = fn(await dashboard());
-  await saveDashboard(next);
+/** Change a page's blocks, save, and draw again. Edit mode's Undo can put it back. */
+async function change(s: Surface, fn: (items: WidgetItem[]) => WidgetItem[]) {
+  remember();
+  await changeLayout((d) => ({ ...d, [s]: fn(surfaceItems(s)) }));
   await refresh();
 }
 
-export async function addWidget(type: string) {
+const titleOfType = (type: string) => TODAY_PARTS[type]?.title ?? types.get(type)?.title ?? "Widget";
+
+export async function addWidget(type: string, s: Surface = "dashboard") {
   const def = types.get(type);
-  if (!def) return;
-  const items = await dashboard();
+  if (!def && !TODAY_PARTS[type]) return;
+  const items = surfaceItems(s);
   if (items.length >= MAX_WIDGETS) {
-    toast(`The Dashboard holds up to ${MAX_WIDGETS} widgets.`);
+    toast(`A page holds up to ${MAX_WIDGETS} widgets.`);
     return;
   }
-  let id = type.replace(/[^a-z0-9-]/gi, "-").slice(0, 40);
-  while (items.some((w) => w.id === id)) id = `${type.replace(/[^a-z0-9-]/gi, "-").slice(0, 40)}-${Math.random().toString(36).slice(2, 7)}`;
+  const base = type.replace(/[^a-z0-9-]/gi, "-").slice(0, 40);
+  let id = base;
+  while (items.some((w) => w.id === id)) id = `${base}-${Math.random().toString(36).slice(2, 7)}`;
   focusAfter = id;
-  await change((list) => [...list, { id, type, size: def.size, config: { ...def.defaults } }]);
-  announce(`Added ${def.title} to the Dashboard.`);
+  await change(s, (list) => [...list, { id, type, size: s === "today" ? "l" : def?.size ?? "s", config: { ...def?.defaults } }]);
+  announce(`Added ${titleOfType(type)} to ${PAGE[s]}.`);
 }
 
-export async function resetDashboard() {
-  const before = await dashboard();
-  await change(() => defaults());
-  toast("The Dashboard is back to how it started.", { label: "Undo", run: () => change(() => before) });
+export async function resetSurface(s: Surface) {
+  const before = surfaceItems(s);
+  await change(s, () => DEFAULTS[s]());
+  toast(`${s === "dashboard" ? "The Dashboard" : "Today"} is back to how it started.`, { label: "Undo", run: () => change(s, () => before) });
 }
+
+export const resetDashboard = () => resetSurface("dashboard");
 
 /** Pick a widget to add. */
-export async function addWidgetDialog() {
-  const list = widgetTypes();
-  const chosen = await chooseDialog("Add a widget", list.map((t) => ({ value: t.type, label: t.title, hint: t.description })), "Add");
-  if (chosen) await addWidget(chosen);
+export async function addWidgetDialog(s: Surface = "dashboard") {
+  const here = surfaceItems(s);
+  const parts = s === "today"
+    ? Object.entries(TODAY_PARTS).filter(([type]) => !here.some((w) => w.type === type)).map(([type, p]) => ({ value: type, label: p.title, hint: p.description }))
+    : [];
+  const list = [...parts, ...widgetTypes(s).map((t) => ({ value: t.type, label: t.title, hint: t.description }))];
+  const chosen = await chooseDialog(s === "today" ? "Add to Today" : "Add a widget", list, "Add");
+  if (chosen) await addWidget(chosen, s);
+}
+
+async function moveBlock(s: Surface, id: string, to: number) {
+  await change(s, (list) => {
+    const w = list.find((x) => x.id === id);
+    if (!w) return list;
+    const rest = list.filter((x) => x.id !== id);
+    rest.splice(Math.max(0, Math.min(rest.length, to)), 0, w);
+    return rest;
+  });
+}
+
+async function resizeBlock(s: Surface, id: string, size: WidgetSize) {
+  const def = types.get(surfaceItems(s).find((x) => x.id === id)?.type ?? "");
+  const allowed = def?.sizes ?? SIZES;
+  if (!allowed.includes(size)) return;
+  await change(s, (list) => list.map((x) => x.id === id ? { ...x, size } : x));
+  announce(`${titleOfType(def?.type ?? "")}: ${SIZE_LABELS[size]}.`);
+}
+
+async function removeBlock(s: Surface, id: string) {
+  const before = surfaceItems(s);
+  const w = before.find((x) => x.id === id);
+  if (!w) return;
+  await change(s, (list) => list.filter((x) => x.id !== id));
+  const name = titleOfType(w.type);
+  if (isEditing()) announce(`Removed ${name}. Undo puts it back.`);
+  else toast(`Removed ${name}.`, { label: "Undo", run: () => change(s, () => before) });
 }
 
 // ---- drawing ----
 
-/** Each widget's last drawing and what it was drawn from. */
+/** Each block's last drawing and what it was drawn from, by page and id. */
 const cache = new Map<string, { key: string; el: HTMLElement }>();
-let generation = 0;
-/** Put the keyboard on this widget once drawn (after adding it). */
+const generation: Record<Surface, number> = { dashboard: 0, today: 0 };
+/** Put the keyboard on this block once drawn (after adding or moving it). */
 let focusAfter: string | null = null;
 
+onLayoutReplaced(() => cache.clear());
+
 export async function renderDashboard(main: HTMLElement) {
-  const run = ++generation;
-  const items = await dashboard();
   const header = h("header", { class: "view-header" },
     h("h1", {}, "Dashboard"),
     h("div", { class: "header-actions" },
       h("button", { type: "button", class: "ghost", onclick: () => addWidgetDialog() }, icon("plus"), "Add widget")));
-  // Widgets already drawn stay as they are while they reload; new ones show as loading.
-  const slots = items.map((w) => cache.get(w.id)?.el ?? loadingCard(w));
-  const grid = h("div", { class: "dash-grid" }, ...slots);
-  main.replaceChildren(header, items.length ? grid
-    : h("p", { class: "empty" }, "Your Dashboard is empty. Add a widget to see what matters at a glance."));
-  for (const id of cache.keys()) if (!items.some((w) => w.id === id)) cache.delete(id);
+  const grid = h("div", { class: "dash-grid" });
+  main.replaceChildren(header, grid);
+  await drawSurface("dashboard", grid);
+}
+
+/**
+ * Draw a page's blocks into `container`. Blocks already drawn stay as they
+ * are while they reload; new ones show as loading. `parts` draws Today's own
+ * parts.
+ */
+export async function drawSurface(s: Surface, container: HTMLElement, parts: Record<string, () => Node> = {}) {
+  const run = ++generation[s];
+  const items = surfaceItems(s);
+  const editing = isEditing();
+  const slots = items.map((w) => parts[w.type] ? partBlock(s, w, parts[w.type](), items) : cache.get(`${s}:${w.id}`)?.el ?? loadingCard(w));
+  container.replaceChildren(...slots);
+  container.classList.toggle("editing", editing);
+  if (editing) {
+    container.append(h("button", { type: "button", class: "add-block", onclick: () => addWidgetDialog(s) }, icon("plus"), s === "today" ? "Add to Today" : "Add widget"));
+  } else if (!items.length) {
+    container.append(h("p", { class: "empty" }, s === "today"
+      ? "Today is empty. Choose the pencil to add tasks or widgets here."
+      : "Your Dashboard is empty. Add a widget to see what matters at a glance."));
+  }
+  for (const key of cache.keys()) if (key.startsWith(`${s}:`) && !items.some((w) => key === `${s}:${w.id}`)) cache.delete(key);
   await Promise.all(items.map(async (w, i) => {
-    const el = await drawWidget(w);
-    if (run !== generation) return;
+    if (parts[w.type]) return;
+    const el = await drawWidget(s, w, items);
+    if (run !== generation[s]) return;
     if (slots[i] !== el) {
       slots[i].replaceWith(el);
       slots[i] = el;
     }
   }));
-  if (run === generation && focusAfter) {
-    const el = grid.querySelector<HTMLElement>(`[data-widget-id="${CSS.escape(focusAfter)}"]`);
+  if (run === generation[s] && focusAfter) {
+    const el = container.querySelector<HTMLElement>(`[data-widget-id="${CSS.escape(focusAfter)}"]`);
     focusAfter = null;
     el?.focus();
   }
 }
 
-async function drawWidget(w: WidgetItem): Promise<HTMLElement> {
+async function drawWidget(s: Surface, w: WidgetItem, items: WidgetItem[]): Promise<HTMLElement> {
   const def = types.get(w.type);
   if (!def) {
-    return frame(w, "Widget not available", h("p", { class: "hint" },
-      "This widget comes from an addon that is off or removed. Turn the addon on again, or remove the widget."));
+    return frame(s, w, "Widget not available", h("p", { class: "hint" },
+      "This widget comes from an addon that is off or removed. Turn the addon on again, or remove the widget."), items);
   }
   let data: unknown;
   try {
     data = await def.load(w.config, w.id);
   } catch (e) {
-    cache.delete(w.id);
-    return frame(w, title(def, w), h("div", { class: "widget-error", role: "alert" },
+    cache.delete(`${s}:${w.id}`);
+    return frame(s, w, title(def, w), h("div", { class: "widget-error", role: "alert" },
       h("p", {}, "This widget couldn't load."),
       h("p", { class: "hint" }, String(e)),
-      h("button", { type: "button", class: "ghost", onclick: () => refresh() }, "Try again")));
+      h("button", { type: "button", class: "ghost", onclick: () => refresh() }, "Try again")), items);
   }
   let key: string;
-  try { key = JSON.stringify([w.type, w.size, w.config, data]); } catch { key = String(Math.random()); }
-  const old = cache.get(w.id);
+  const editing = isEditing();
+  try { key = JSON.stringify([w.type, w.size, w.config, data, editing, editing ? items.map((x) => x.id) : 0]); } catch { key = String(Math.random()); }
+  const old = cache.get(`${s}:${w.id}`);
   if (old && old.key === key) return old.el;
   const ctx: WidgetContext = {
     id: w.id, config: w.config, size: w.size,
     reload: () => refresh(),
-    configure: (config) => change((list) => list.map((x) => x.id === w.id ? { ...x, config } : x)),
+    configure: (config) => change(s, (list) => list.map((x) => x.id === w.id ? { ...x, config } : x)),
   };
   let body: Node;
   try {
@@ -242,23 +272,42 @@ async function drawWidget(w: WidgetItem): Promise<HTMLElement> {
   } catch (e) {
     body = h("div", { class: "widget-error", role: "alert" }, h("p", {}, "This widget couldn't be drawn."), h("p", { class: "hint" }, String(e)));
   }
-  const el = frame(w, title(def, w), body);
-  cache.set(w.id, { key, el });
+  const el = frame(s, w, title(def, w), body, items);
+  cache.set(`${s}:${w.id}`, { key, el });
   return el;
 }
 
 const title = (def: WidgetType<unknown>, w: WidgetItem) => def.heading?.(w.config) || def.title;
 
-function frame(w: WidgetItem, name: string, body: Node): HTMLElement {
+function frame(s: Surface, w: WidgetItem, name: string, body: Node, items: WidgetItem[]): HTMLElement {
   const headingId = uid("widget");
-  return h("section", {
-    class: `widget size-${w.size}`, "data-widget": w.type, "data-widget-id": w.id, "aria-labelledby": headingId, tabindex: -1,
+  const editing = isEditing();
+  const bodyEl = h("div", { class: "widget-body" }, body);
+  // While editing, a widget's insides don't react: the block itself is what moves.
+  if (editing) bodyEl.inert = true;
+  const el = h("section", {
+    class: `widget size-${s === "today" ? "l" : w.size}`, "data-widget": w.type, "data-widget-id": w.id, "aria-labelledby": headingId,
+    tabindex: editing ? 0 : -1,
   },
   h("div", { class: "widget-head" },
     h("h2", { id: headingId }, name),
-    h("button", { type: "button", class: "icon widget-menu", "aria-label": `Options for ${name}`, "data-key": `options-${w.id}`,
-      onclick: () => optionsDialog(w.id, name) }, icon("more"))),
-  h("div", { class: "widget-body" }, body));
+    editing ? editTools(s, w, name, items) : h("button", { type: "button", class: "icon widget-menu", "aria-label": `Options for ${name}`, "data-key": `options-${w.id}`,
+      onclick: () => optionsDialog(s, w.id, name) }, icon("more"))),
+  bodyEl);
+  if (editing) makeMovable(s, el, w, name, items);
+  return el;
+}
+
+/** One of Today's own parts, as a block: plain normally, outlined with controls while editing. */
+function partBlock(s: Surface, w: WidgetItem, content: Node, items: WidgetItem[]): HTMLElement {
+  const name = titleOfType(w.type);
+  if (!isEditing()) return h("div", { class: "today-block plain", "data-widget": w.type, "data-widget-id": w.id }, content);
+  const body = h("div", { class: "widget-body" }, content);
+  body.inert = true;
+  const el = h("section", { class: "today-block widget size-l", "data-widget": w.type, "data-widget-id": w.id, "aria-label": name, tabindex: 0 },
+    h("div", { class: "widget-head" }, h("h2", {}, name), editTools(s, w, name, items)), body);
+  makeMovable(s, el, w, name, items);
+  return el;
 }
 
 function loadingCard(w: WidgetItem): HTMLElement {
@@ -268,26 +317,154 @@ function loadingCard(w: WidgetItem): HTMLElement {
     h("div", { class: "widget-body" }, h("div", { class: "skeleton" }), h("div", { class: "skeleton short" })));
 }
 
+// ---- editing a block: buttons, keys, and dragging ----
+
+function editTools(s: Surface, w: WidgetItem, name: string, items: WidgetItem[]): HTMLElement {
+  const at = items.findIndex((x) => x.id === w.id);
+  const def = types.get(w.type);
+  const sizes = s === "today" ? [] : def?.sizes ?? SIZES;
+  const nextSize = sizes[(sizes.indexOf(w.size) + 1) % sizes.length];
+  return h("div", { class: "edit-tools" },
+    h("button", { type: "button", class: "icon", "aria-label": `Move ${name} earlier`, disabled: at === 0, "data-key": `earlier-${w.id}`,
+      onclick: () => { focusAfter = w.id; moveBlock(s, w.id, at - 1); } }, icon("left")),
+    h("button", { type: "button", class: "icon", "aria-label": `Move ${name} later`, disabled: at === items.length - 1, "data-key": `later-${w.id}`,
+      onclick: () => { focusAfter = w.id; moveBlock(s, w.id, at + 1); } }, icon("right")),
+    sizes.length > 1 ? h("button", { type: "button", class: "ghost size-toggle", "aria-label": `Size of ${name}: ${SIZE_LABELS[w.size]}. Change to ${SIZE_LABELS[nextSize]}`,
+      "data-key": `size-${w.id}`, onclick: () => { focusAfter = w.id; resizeBlock(s, w.id, nextSize); } }, SIZE_LABELS[w.size]) : null,
+    def?.settings || def ? h("button", { type: "button", class: "icon", "aria-label": `Options for ${name}`, "data-key": `options-${w.id}`,
+      onclick: () => optionsDialog(s, w.id, name) }, icon("more")) : null,
+    h("button", { type: "button", class: "icon", "aria-label": `Remove ${name}`, "data-key": `remove-${w.id}`,
+      onclick: () => removeBlock(s, w.id) }, icon("close")));
+}
+
+/** Arrow keys move a focused block; Shift+arrows resize it; Delete removes it. Dragging moves it, its corner resizes it. */
+function makeMovable(s: Surface, el: HTMLElement, w: WidgetItem, name: string, items: WidgetItem[]) {
+  const at = items.findIndex((x) => x.id === w.id);
+  const def = types.get(w.type);
+  const sizes = s === "today" ? [] : def?.sizes ?? SIZES;
+  el.setAttribute("aria-roledescription", "movable block");
+  el.setAttribute("aria-description", `${at + 1} of ${items.length}. Arrow keys move it${sizes.length > 1 ? ", Shift and arrow keys resize it" : ""}, Delete removes it.`);
+  el.addEventListener("keydown", (e) => {
+    if (e.target !== el) return;
+    const k = e.key;
+    if ((k === "ArrowLeft" || k === "ArrowUp" || k === "ArrowRight" || k === "ArrowDown") && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const back = k === "ArrowLeft" || k === "ArrowUp";
+      if (e.shiftKey) {
+        const i = sizes.indexOf(w.size) + (back ? -1 : 1);
+        if (i >= 0 && i < sizes.length) { focusAfter = w.id; resizeBlock(s, w.id, sizes[i]); }
+        return;
+      }
+      const to = at + (back ? -1 : 1);
+      if (to < 0 || to >= items.length) return;
+      focusAfter = w.id;
+      moveBlock(s, w.id, to).then(() => announce(`${name}: ${to + 1} of ${items.length}.`));
+    } else if (k === "Delete" || k === "Backspace") {
+      e.preventDefault();
+      removeBlock(s, w.id);
+    }
+  });
+
+  // Drag by the heading to move.
+  const head = el.querySelector<HTMLElement>(".widget-head h2")!;
+  head.classList.add("grip");
+  head.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const container = el.parentElement!;
+    const blocks = () => [...container.querySelectorAll<HTMLElement>("[data-widget-id]")].filter((b) => b !== el);
+    const r = el.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    let target = at;
+    el.classList.add("dragging");
+    try { el.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks */ }
+    const move = (ev: PointerEvent) => {
+      el.style.translate = `${ev.clientX - dx - r.left}px ${ev.clientY - dy - r.top}px`;
+      // The new place: before the first block whose middle comes after the pointer, in reading order.
+      const others = blocks();
+      let i = others.findIndex((b) => {
+        const br = b.getBoundingClientRect();
+        return ev.clientY < br.top + br.height / 2 && (ev.clientY < br.top || ev.clientX < br.left + br.width / 2 || br.width > container.clientWidth * 0.7);
+      });
+      if (i < 0) i = others.length;
+      target = i;
+      for (const [j, b] of others.entries()) b.classList.toggle("drop-before", j === i);
+      container.classList.toggle("drop-end", i === others.length);
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      if (el.style.translate) swallowClick();
+      el.style.translate = "";
+      el.classList.remove("dragging");
+      for (const b of blocks()) b.classList.remove("drop-before");
+      container.classList.remove("drop-end");
+      if (target !== at) { focusAfter = w.id; moveBlock(s, w.id, target); }
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up, { once: true });
+    el.addEventListener("pointercancel", up, { once: true });
+  });
+
+  // Drag the corner to resize: over one column is Small, two Medium, to the row's end Wide.
+  if (sizes.length > 1) {
+    const handle = h("span", { class: "resize-handle", "aria-hidden": "true", title: "Drag to resize" });
+    el.append(handle);
+    handle.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const container = el.parentElement!;
+      const left = el.getBoundingClientRect().left;
+      let size = w.size;
+      try { handle.setPointerCapture(e.pointerId); } catch { /* as above */ }
+      const columns = Math.max(1, getComputedStyle(container).gridTemplateColumns.split(" ").length);
+      const col = container.clientWidth / columns;
+      const right = container.getBoundingClientRect().right;
+      const move = (ev: PointerEvent) => {
+        // Up to the row's end is Wide; otherwise by how many columns it would cover.
+        const width = ev.clientX - left;
+        const want: WidgetSize = ev.clientX >= right - 24 || width > col * 2.3 ? "l" : width > col * 1.3 ? "m" : "s";
+        size = sizes.includes(want) ? want : size;
+        el.classList.remove("size-s", "size-m", "size-l");
+        el.classList.add(`size-${size}`);
+      };
+      const up = () => {
+        handle.removeEventListener("pointermove", move);
+        swallowClick();
+        if (size !== w.size) { focusAfter = w.id; resizeBlock(s, w.id, size); }
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up, { once: true });
+      handle.addEventListener("pointercancel", up, { once: true });
+    });
+  }
+}
+
+/** The click that ends a drag isn't a click on what's under it. */
+function swallowClick() {
+  const stop = (e: Event) => { e.stopPropagation(); e.preventDefault(); };
+  window.addEventListener("click", stop, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", stop, { capture: true }), 50);
+}
+
 /** A widget's size, settings, place, and Remove. */
-async function optionsDialog(id: string, name: string) {
-  const items = await dashboard();
+async function optionsDialog(s: Surface, id: string, name: string) {
+  const items = surfaceItems(s);
   const w = items.find((x) => x.id === id);
   if (!w) return;
   const def = types.get(w.type);
-  const sizes = def?.sizes ?? (["s", "m", "l"] as WidgetSize[]);
+  const sizes = s === "today" ? [] : def?.sizes ?? SIZES;
   const settings = def?.settings ? await def.settings(w.config) : null;
   const at = items.findIndex((x) => x.id === w.id);
   const remove = h("button", { type: "button", class: "ghost danger", onclick: async (e: Event) => {
     closeDialogOf(e.currentTarget);
-    const before = items;
-    await change((list) => list.filter((x) => x.id !== w.id));
-    toast(`Removed ${name}.`, { label: "Undo", run: () => change(() => before) });
+    await removeBlock(s, w.id);
   } }, "Remove");
   const data = await dialog(`${name} widget`, [
     def && sizes.length > 1 ? h("fieldset", { class: "field" }, h("legend", {}, "Size"),
-      ...sizes.map((s) => h("label", { class: "radio" },
-        h("input", { type: "radio", name: "size", value: s, checked: s === w.size }), h("span", {}, SIZE_LABELS[s])))) : null,
-    items.length > 1 ? field("Place on the Dashboard", h("select", { name: "place" },
+      ...sizes.map((sz) => h("label", { class: "radio" },
+        h("input", { type: "radio", name: "size", value: sz, checked: sz === w.size }), h("span", {}, SIZE_LABELS[sz])))) : null,
+    items.length > 1 ? field(`Place on ${PAGE[s]}`, h("select", { name: "place" },
       ...items.map((_, i) => h("option", { value: String(i), selected: i === at }, `${i + 1} of ${items.length}`)))) : null,
     ...(settings?.nodes ?? []),
   ].filter((n): n is HTMLElement => !!n), "Save", remove);
@@ -295,7 +472,7 @@ async function optionsDialog(id: string, name: string) {
   const size = (String(data.get("size") ?? w.size)) as WidgetSize;
   const config = settings ? settings.read(data) : w.config;
   const place = Number(data.get("place") ?? at);
-  await change((list) => {
+  await change(s, (list) => {
     const rest = list.filter((x) => x.id !== w.id);
     const updated = { ...w, size: sizes.includes(size) ? size : w.size, config };
     rest.splice(Math.max(0, Math.min(rest.length, place)), 0, updated);

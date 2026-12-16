@@ -59,7 +59,7 @@ export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
  * only shows things (Escape still closes it).
  */
 export function dialog(
-  title: string, body: Node[], submitLabel = "Save", extra?: Node, cancel = true,
+  title: string, body: Node[], submitLabel = "Save", extra?: Node, cancel = true, opts: { panel?: boolean } = {},
 ): Promise<FormData | null> {
   return new Promise((resolve) => {
     const form = h("form", { method: "dialog", class: "dialog-form" },
@@ -72,7 +72,8 @@ export function dialog(
         h("button", { type: "submit", class: "primary" }, submitLabel),
       ),
     );
-    const dlg = h("dialog", {}, form);
+    // A side panel: the same dialog, docked to the side (task details, if the person chose it).
+    const dlg = h("dialog", { class: opts.panel ? "side-panel" : null }, form);
     const close = (v: FormData | null) => {
       dlg.close();
       dlg.remove();

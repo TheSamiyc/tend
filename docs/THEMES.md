@@ -83,6 +83,11 @@ JSON.
 | `density` | `"compact"`, `"comfortable"` or `"roomy"`: how much space there is between things. | `"comfortable"` |
 | `layout.sidebar` | `"left"` or `"right"`. | `"left"` |
 | `layout.start` | The page tend opens to: `dashboard`, `today`, `upcoming`, `all`, `calendar`, `habits`, `goals`, `notes`, `time`, `insights` or `assistant`. | `dashboard` |
+| `elements.<kind>` | How one kind of element differs, everywhere: `headings`, `sidebar`, `tasks` (task and habit rows), `widgets` (widgets and cards) or `buttons`. Each may have `font` (as `font.family`), `size` (percent of the base text size, 80 to 160), `color` (its text, as hex; not for buttons) and `radius` (0 to 20; not for headings). Edit mode's Restyle writes these. | none |
+
+An element's own color goes through the same check as the theme's colors: if
+it wouldn't read on the background and panels, tend darkens or lightens it, in
+each mode.
 
 What the colors are for: `bg` is the page, `panel` the sidebar and quiet areas,
 `line` the dividers, `text` and `muted` the main and secondary text, and

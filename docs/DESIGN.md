@@ -151,6 +151,28 @@ profile in `layouts/<profile id>.json` in the app's data folder, with one
 Dashboard per kind of device (`desktop`, `phone`). Widgets of an unknown type
 (an addon that is off) are kept in the file and shown as unavailable.
 
+## Edit mode and layouts
+
+The pencil (Ctrl+E; a long press on a touch screen) turns Edit mode on and off
+(`src/editmode.ts`). While it is on:
+
+- The Dashboard's widgets, Today's blocks and the sidebar's views have an
+  outline and their own controls. Everything that can be dragged can also be
+  done with buttons and keys: arrow keys move a focused block or view,
+  Shift+arrows resize a widget, Delete removes it.
+- A widget's insides are `inert`, so a click can't tick a task by accident.
+- A click on a part of the page (a heading, the sidebar, a row, a widget, a
+  button) opens a small style box for that kind of element (font, size, color,
+  roundness), saved as the look's `elements` (see THEMES.md). "Restyle…" in
+  the bar opens the same from the keyboard.
+- Every change is saved at once; Undo in the bar steps back through layout and
+  style changes together, and Reset puts the layout, the styles or both back.
+
+Where things are is kept per profile and device type in the layout file
+(`src/layout.ts`): the Dashboard, Today's blocks, the sidebar's order, hidden
+views and names, the phone's bottom bar, and whether task details open as a
+popup or a side panel. A part that can't be read falls back to its default.
+
 ## Checking a change
 
 `npm run test:ui` runs these checks:

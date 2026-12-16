@@ -190,6 +190,15 @@ export function undoAppearance() {
   scheduleSave();
 }
 
+/** Put back an appearance from `JSON.stringify(currentAppearance())` (Edit mode's Undo). */
+export function restoreAppearance(json: string) {
+  gesture = false;
+  const a = JSON.parse(json) as Appearance;
+  appearance = { base: themes.some((t) => t.id === a.base) ? a.base : DEFAULT_THEME, changes: checkTheme(a.changes, false).theme };
+  recompute();
+  scheduleSave();
+}
+
 /** Use another theme. Its colors replace any colors you changed; your other changes stay. */
 export function chooseTheme(id: string) {
   updateAppearance((a) => {

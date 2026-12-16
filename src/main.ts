@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, Goal, List, Profile, ProfilesView, SavedFilter, SyncError } from "./api";
-import { announce, attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, keepFocus, toast } from "./dom";
+import { announce, attempt, chooseDialog, closeDialogOf, confirmDialog, dialog, field, h, isPhone, keepFocus, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced, syncDetails } from "./sync";
 import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
 import { manageAddons } from "./addon-settings";
@@ -20,6 +20,8 @@ import { DEFAULT_COLOR } from "./theme";
 import { apply as applyLook, chooseTheme, currentLook, endGesture, installedThemes, loadAppearance, setProfileColor, updateAppearance } from "./appearance";
 import { renderAppearance } from "./appearance-page";
 import { addWidgetDialog, renderDashboard, resetDashboard } from "./dashboard";
+import { bottomBar, changeLayout, layoutSnapshot, loadLayouts, navLayout, restoreLayout, type NavLayout } from "./layout";
+import { chooseStyle, editBar, isEditing, kindAt, remember as rememberEdit, styleDialog, toggleEditing, watchLongPress } from "./editmode";
 import { LIMITS, StartPage } from "./theme-file";
 import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDialog } from "./reminders";
 
@@ -85,7 +87,7 @@ export async function reloadAddons() {
 export async function refresh() {
   const [profiles, lists, tags, filters, goals] =
     await Promise.all([api.profiles(), api.lists(), api.tags(), api.filters(), api.goalsAll()]);
-  await Promise.all([loadReminderDefaults(), loadRecentReminders(), loadRunning()]);
+  await Promise.all([loadReminderDefaults(), loadRecentReminders(), loadRunning(), loadLayouts(profiles.active)]);
   const switched = profiles.active !== addonsProfile;
   state.profiles = profiles;
   state.lists = lists;
@@ -353,29 +355,9 @@ function sidebar(): HTMLElement {
       h("input", { name: "q", type: "search", placeholder: "Search", "aria-label": "Search tasks and events",
         value: v.kind === "tasks" && v.filter.kind === "search" ? v.filter.query : "" }),
       h("button", { type: "button", class: "icon", title: "Commands (Ctrl+K)", "aria-label": "Commands", "aria-keyshortcuts": "Control+K",
-        onclick: () => { state.navOpen = false; openCommandBar(); } }, icon("command"))),
-    h("nav", { "aria-label": "Views" },
-      nav("Dashboard", v.kind === "dashboard", () => go({ kind: "dashboard" })),
-      nav("Today", isTasks("today"), () => go({ kind: "tasks", filter: { kind: "today" } })),
-      nav("Upcoming", isTasks("upcoming"), () => go({ kind: "tasks", filter: { kind: "upcoming" } })),
-      nav("All tasks", isTasks("all"), () => go({ kind: "tasks", filter: { kind: "all" } })),
-      nav("Calendar", v.kind === "calendar", () => go({ kind: "calendar" })),
-      nav("Habits", v.kind === "habits", () => go({ kind: "habits" })),
-      nav("Goals", v.kind === "goals" || v.kind === "goal", () => go({ kind: "goals" })),
-      nav("Notes", v.kind === "notes" || v.kind === "note", () => go({ kind: "notes" })),
-      nav("Time", v.kind === "time", () => go({ kind: "time" })),
-      nav("Insights", v.kind === "insights", () => go({ kind: "insights" })),
-      nav("Assistant", v.kind === "claude", () => go({ kind: "claude" })),
-      nav("Reminders", false, () => {
-        // On a phone, the menu closes behind it.
-        state.navOpen = false;
-        render();
-        remindersDialog(refresh);
-      },
-        recentReminders().length
-          ? h("span", { class: "count", "aria-label": `${recentReminders().length} to deal with` }, String(recentReminders().length))
-          : undefined),
-    ),
+        onclick: () => { state.navOpen = false; openCommandBar(); } }, icon("command")),
+      pencil()),
+    viewsNav(nav),
     h("div", { class: "nav-heading" },
       h("span", {}, "Lists"),
       h("button", { class: "icon", title: "New list", "aria-label": "New list", onclick: async () => {
@@ -415,6 +397,192 @@ function sidebar(): HTMLElement {
   );
 }
 
+// ---- the sidebar's views: in the person's order, names and choice ----
+
+interface NavEntry { id: string; label: string; active: () => boolean; open: () => void; extra?: () => Node | undefined }
+
+function navEntries(): NavEntry[] {
+  const v = state.view;
+  const isTasks = (kind: string) => v.kind === "tasks" && v.filter.kind === kind;
+  return [
+    { id: "dashboard", label: "Dashboard", active: () => v.kind === "dashboard", open: () => go({ kind: "dashboard" }) },
+    { id: "today", label: "Today", active: () => isTasks("today"), open: () => go({ kind: "tasks", filter: { kind: "today" } }) },
+    { id: "upcoming", label: "Upcoming", active: () => isTasks("upcoming"), open: () => go({ kind: "tasks", filter: { kind: "upcoming" } }) },
+    { id: "all", label: "All tasks", active: () => isTasks("all"), open: () => go({ kind: "tasks", filter: { kind: "all" } }) },
+    { id: "calendar", label: "Calendar", active: () => v.kind === "calendar", open: () => go({ kind: "calendar" }) },
+    { id: "habits", label: "Habits", active: () => v.kind === "habits", open: () => go({ kind: "habits" }) },
+    { id: "goals", label: "Goals", active: () => v.kind === "goals" || v.kind === "goal", open: () => go({ kind: "goals" }) },
+    { id: "notes", label: "Notes", active: () => v.kind === "notes" || v.kind === "note", open: () => go({ kind: "notes" }) },
+    { id: "time", label: "Time", active: () => v.kind === "time", open: () => go({ kind: "time" }) },
+    { id: "insights", label: "Insights", active: () => v.kind === "insights", open: () => go({ kind: "insights" }) },
+    { id: "assistant", label: "Assistant", active: () => v.kind === "claude", open: () => go({ kind: "claude" }) },
+    { id: "reminders", label: "Reminders", active: () => false,
+      open: () => {
+        // On a phone, the menu closes behind it.
+        state.navOpen = false;
+        render();
+        remindersDialog(refresh);
+      },
+      extra: () => recentReminders().length
+        ? h("span", { class: "count", "aria-label": `${recentReminders().length} to deal with` }, String(recentReminders().length))
+        : undefined },
+  ];
+}
+
+/** Views in the person's order, with their names; hidden ones left out unless editing. */
+function orderedViews(): (NavEntry & { name: string; hidden: boolean })[] {
+  const l = navLayout();
+  const all = navEntries();
+  const ordered = [...l.order.map((id) => all.find((e) => e.id === id)).filter((e): e is NavEntry => !!e),
+    ...all.filter((e) => !l.order.includes(e.id))];
+  return ordered.map((e) => ({ ...e, name: l.names[e.id] ?? e.label, hidden: l.hidden.includes(e.id) }));
+}
+
+async function changeNav(fn: (n: NavLayout) => NavLayout) {
+  rememberEdit();
+  await changeLayout((d) => ({ ...d, nav: fn(navLayout()) }));
+  await render();
+}
+
+function viewsNav(nav: (label: string, active: boolean, onclick: () => void, extra?: Node) => HTMLElement): HTMLElement {
+  const views = orderedViews();
+  if (!isEditing()) {
+    return h("nav", { "aria-label": "Views" }, ...views.filter((e) => !e.hidden).map((e) => nav(e.name, e.active(), e.open, e.extra?.())));
+  }
+  const ids = views.map((e) => e.id);
+  const move = (id: string, by: number) => changeNav((n) => {
+    const order = [...ids];
+    const i = order.indexOf(id);
+    const j = Math.max(0, Math.min(order.length - 1, i + by));
+    order.splice(j, 0, ...order.splice(i, 1));
+    return { ...n, order };
+  }).then(() => {
+    app.querySelector<HTMLElement>(`.nav-edit [data-nav="${id}"]`)?.focus();
+    announce(`${views.find((e) => e.id === id)!.name}: ${Math.max(1, Math.min(ids.length, ids.indexOf(id) + 1 + by))} of ${ids.length}.`);
+  });
+  const rename = async (e: typeof views[number]) => {
+    const input = h("input", { name: "name", value: e.name, maxlength: 40 });
+    const data = await dialog(`Rename "${e.name}"`, [field("Name in the sidebar", input),
+      h("p", { class: "hint" }, `Leave it empty to use "${e.label}".`)], "Rename");
+    if (!data) return;
+    const name = String(data.get("name") ?? "").trim();
+    await changeNav((n) => {
+      const names = { ...n.names };
+      if (name && name !== e.label) names[e.id] = name; else delete names[e.id];
+      return { ...n, names };
+    });
+  };
+  return h("nav", { class: "nav-edit", "aria-label": "Views (editing)" },
+    h("p", { class: "hint" }, "Drag to reorder, or use the arrow keys on a view."),
+    h("ul", {}, ...views.map((e, i) => {
+      const row: HTMLElement = h("li", { class: `nav-edit-row${e.hidden ? " hidden-view" : ""}`, "data-nav": e.id, tabindex: 0,
+        "aria-roledescription": "movable item", "aria-label": `${e.name}${e.hidden ? ", hidden" : ""}`,
+        "aria-description": `${i + 1} of ${views.length}. Arrow keys move it.`,
+        onkeydown: (event: Event) => {
+          const ev = event as KeyboardEvent;
+          if (ev.target !== row) return;
+          if (ev.key === "ArrowUp" || ev.key === "ArrowDown") { ev.preventDefault(); move(e.id, ev.key === "ArrowUp" ? -1 : 1); }
+        } },
+      h("span", { class: "grip", "aria-hidden": "true" }, "⋮⋮"),
+      h("span", { class: "nav-edit-name" }, e.name),
+      h("button", { type: "button", class: "icon", "aria-label": `Rename ${e.name}`, onclick: () => rename(e) }, icon("pencil")),
+      h("button", { type: "button", class: "icon nav-hide", "aria-pressed": String(e.hidden), "aria-label": `Hide ${e.name}`,
+        title: e.hidden ? "Hidden: choose to show it" : "Shown: choose to hide it",
+        onclick: () => changeNav((n) => ({ ...n, hidden: e.hidden ? n.hidden.filter((x) => x !== e.id) : [...n.hidden, e.id] })) },
+      icon(e.hidden ? "eyeOff" : "eye")));
+      dragToReorder(row, e.id, ids, (to) => changeNav((n) => {
+        const order = [...ids];
+        order.splice(to, 0, ...order.splice(order.indexOf(e.id), 1));
+        return { ...n, order };
+      }));
+      return row;
+    })));
+}
+
+/** Drag a row up or down a list to move it. */
+function dragToReorder(row: HTMLElement, id: string, ids: string[], done: (to: number) => void) {
+  const grip = row.querySelector<HTMLElement>(".grip")!;
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const list = row.parentElement!;
+    const startY = e.clientY;
+    let to = ids.indexOf(id);
+    row.classList.add("dragging");
+    try { grip.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks */ }
+    const move = (ev: PointerEvent) => {
+      row.style.translate = `0 ${ev.clientY - startY}px`;
+      const rows = [...list.children].filter((r) => r !== row) as HTMLElement[];
+      let i = rows.findIndex((r) => ev.clientY < r.getBoundingClientRect().top + r.offsetHeight / 2);
+      if (i < 0) i = rows.length;
+      to = i;
+      for (const [j, r] of rows.entries()) r.classList.toggle("drop-before", j === i);
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      row.style.translate = "";
+      row.classList.remove("dragging");
+      for (const r of list.children) r.classList.remove("drop-before");
+      if (to !== ids.indexOf(id)) done(to);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up, { once: true });
+    grip.addEventListener("pointercancel", up, { once: true });
+  });
+}
+
+/** The pencil: turns Edit mode on and off. */
+function pencil(): HTMLElement {
+  const on = isEditing();
+  return h("button", { type: "button", class: `icon pencil${on ? " on" : ""}`, title: on ? "Done editing (Ctrl+E)" : "Edit layout (Ctrl+E)",
+    "aria-label": "Edit layout", "aria-pressed": String(on), "aria-keyshortcuts": "Control+E",
+    onclick: () => { state.navOpen = false; toggleEditing(); } }, icon("pencil"));
+}
+
+/** Reset from Edit mode: the layout, the look, or both. */
+async function resetDialog() {
+  const choice = await chooseDialog("Reset", [
+    { value: "layout", label: "The layout", hint: "The sidebar, Dashboard, Today and the bottom bar go back to how tend starts." },
+    { value: "styles", label: "The styles made here", hint: "Headings, sidebar, rows, widgets and buttons look like the theme again." },
+    { value: "both", label: "Both" },
+  ], "Reset");
+  if (!choice) return;
+  if (choice === "styles" || choice === "both") {
+    rememberEdit();
+    updateAppearance((a) => { delete a.changes.elements; });
+    endGesture();
+  }
+  if (choice === "layout" || choice === "both") await resetLayout();
+  else await refresh();
+  announce("Reset. Undo puts it back.");
+}
+
+/** On a phone: a bar of the chosen views at the bottom, and More for the rest. */
+function bottomNav(): HTMLElement {
+  const views = orderedViews();
+  const chosen = bottomBar(DEFAULT_BOTTOM).map((id) => views.find((e) => e.id === id)).filter((e): e is typeof views[number] => !!e);
+  return h("nav", { class: "bottom-bar", "aria-label": "Main views" },
+    ...chosen.map((e) => h("button", { type: "button", class: `bottom-item${e.active() ? " active" : ""}`, "aria-current": e.active() ? "page" : null, onclick: e.open },
+      h("span", {}, e.name))),
+    h("button", { type: "button", class: "bottom-item", "aria-expanded": String(state.navOpen), onclick: () => { state.navOpen = !state.navOpen; render(); } },
+      icon("menu"), h("span", { class: "visually-hidden" }, "More")));
+}
+
+export const DEFAULT_BOTTOM = ["dashboard", "today", "calendar", "habits"];
+
+/** Every view the sidebar can show, for settings (bottom bar). */
+export function viewChoices(): { id: string; name: string }[] {
+  return orderedViews().filter((e) => e.id !== "reminders").map((e) => ({ id: e.id, name: e.name }));
+}
+
+/** Put the sidebar, Dashboard, Today and the bottom bar back as tend starts. */
+export async function resetLayout() {
+  rememberEdit();
+  const before = layoutSnapshot();
+  await changeLayout((d) => ({ ...(d.details ? { details: d.details } : {}) }));
+  await refresh();
+  if (!isEditing()) toast("The layout is back to how it started.", { label: "Undo", run: () => restoreLayout(before).then(refresh) });
+}
+
 async function render() {
   if (!state.profiles) return;
   // The keyboard stays on the same control across the redraw.
@@ -425,7 +593,10 @@ async function render() {
   const menu = h("button", { class: "icon menu-toggle", "aria-label": "Menu", onclick: () => { state.navOpen = !state.navOpen; render(); } }, icon("menu"));
   const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
   app.replaceChildren(skip, sidebar(), scrim ?? "",
-    h("div", { class: "content" }, h("div", { class: "topbar" }, menu), state.view.kind === "time" ? null : timerBar(), main));
+    h("div", { class: "content" }, h("div", { class: "topbar" }, menu, h("span", { class: "spacer" }), pencil()),
+      state.view.kind === "time" ? null : timerBar(), main),
+    bottomNav(),
+    editBar(() => resetDialog()) ?? "");
   setProfileColor(activeProfile()?.color ?? DEFAULT_COLOR);
   const v = state.view;
   showAddon(v.kind === "addon" ? v.id : null);
@@ -504,6 +675,10 @@ registerCommands("app", (query) => {
     runningTimer() ? null : { id: "timer:focus", title: "Start a focus session", group: "Time", keywords: "pomodoro", run: () => startTimer("focus", null).then(refresh) },
     { id: "settings", title: "Settings", group: "Open", keywords: "preferences options", run: () => settingsDialog() },
     { id: "widget-add", title: "Add a widget to the Dashboard", group: "Dashboard", keywords: "widget home", run: async () => { if (state.view.kind !== "dashboard") go({ kind: "dashboard" }); await addWidgetDialog(); } },
+    { id: "edit", title: isEditing() ? "Done editing the layout" : "Edit the layout", group: "Layout", shortcut: "Ctrl+E",
+      keywords: "pencil arrange move resize hide rename sidebar widgets", run: () => toggleEditing() },
+    { id: "restyle", title: "Restyle headings, sidebar, rows, widgets or buttons", group: "Layout", keywords: "style font color size", run: () => chooseStyle() },
+    { id: "layout-reset", title: "Reset the layout", group: "Layout", keywords: "sidebar dashboard today bottom bar default", run: () => resetLayout() },
     { id: "widget-reset", title: "Reset the Dashboard", group: "Dashboard", keywords: "widgets home default", run: async () => { await resetDashboard(); go({ kind: "dashboard" }); } },
     { id: "appearance", title: "Appearance", group: "Open", keywords: "theme font size colors dark light look layout", run: () => go({ kind: "appearance" }) },
     { id: "profile:settings", title: "Profile settings", group: "Open", keywords: "sync", run: () => profileDialog(activeProfile()) },
@@ -534,6 +709,8 @@ registerCommands("app", (query) => {
 const SHORTCUTS: [string, string][] = [
   ["Ctrl+K", "Open the command bar"],
   ["Ctrl+N", "New task"],
+  ["Ctrl+E", "Edit the layout, and Done"],
+  ["Arrow keys", "In Edit mode, on a widget or sidebar item: move it (Shift: resize, Delete: remove)"],
   ["Ctrl+= / Ctrl+-", "Bigger or smaller text"],
   ["Ctrl+0", "Normal text size"],
   ["Alt+arrows", "On a calendar item: move it a day, or 15 minutes (a week in the month view)"],
@@ -572,8 +749,21 @@ addEventListener("keydown", (e) => {
   } else if (key === "0") {
     e.preventDefault();
     textSize(0);
+  } else if (key === "e" && !e.shiftKey) {
+    e.preventDefault();
+    toggleEditing();
   }
 });
+
+// In Edit mode a click on a part of the page (not on its controls) opens the style of that kind of element.
+app.addEventListener("click", (e) => {
+  if (!isEditing()) return;
+  const t = e.target as Element;
+  if (t.closest("button, a, input, select, textarea, label, [data-nav]")) return;
+  const kind = kindAt(t);
+  if (kind) styleDialog(kind);
+});
+watchLongPress(app);
 
 attempt(async () => {
   await loadAppearance();

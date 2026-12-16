@@ -48,7 +48,7 @@ is merged.
   architecture (config, loading, empty and error states, updates only when
   their data changes); widget picker; the built-in widgets; layout saved per
   profile.
-- [ ] **4. Edit mode.** Pencil button and shortcuts; outlines; drag, resize,
+- [x] **4. Edit mode.** Pencil button and shortcuts; outlines; drag, resize,
   hide, add; contextual styling per kind of element; Undo, Reset, Done; keyboard
   and touch editing; Today as blocks; task details as panel or popup;
   navigation reorder, hide, rename; phone bottom bar.

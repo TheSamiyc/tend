@@ -7,6 +7,16 @@
   "required": ["tend_theme"],
   "additionalProperties": false,
   "$defs": {
+    "element": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font": { "type": "string", "description": "system, legible, serif, rounded, mono, or an installed font's name.", "pattern": "^[\\p{L}\\p{N} ._'-]{1,60}$" },
+        "size": { "type": "integer", "minimum": 80, "maximum": 160, "description": "Text size in percent of the base size." },
+        "color": { "$ref": "#/$defs/color" },
+        "radius": { "type": "integer", "minimum": 0, "maximum": 20 }
+      }
+    },
     "color": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$" },
     "palette": {
       "type": "object",
@@ -58,6 +68,18 @@
       "properties": {
         "sidebar": { "enum": ["left", "right"] },
         "start": { "enum": ["dashboard", "today", "upcoming", "all", "calendar", "habits", "goals", "notes", "time", "insights", "assistant"] }
+      }
+    },
+    "elements": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How one kind of element differs from the rest, everywhere. Buttons can't have their own color; headings can't have their own roundness.",
+      "properties": {
+        "headings": { "$ref": "#/$defs/element" },
+        "sidebar": { "$ref": "#/$defs/element" },
+        "tasks": { "$ref": "#/$defs/element" },
+        "widgets": { "$ref": "#/$defs/element" },
+        "buttons": { "$ref": "#/$defs/element" }
       }
     }
   }
