@@ -18,7 +18,8 @@ export async function checkForUpdates(manual: boolean) {
   try {
     update = await invoke<UpdateInfo | null>("update_check");
   } catch (e) {
-    if (manual) toast(`Couldn't check for updates: ${e}`);
+    // "No release has been published yet…" reads fine on its own.
+    if (manual) toast(String(e).startsWith("No release") ? String(e) : `Couldn't check for updates: ${e}`);
     return;
   }
   if (!update) {

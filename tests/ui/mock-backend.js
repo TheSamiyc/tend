@@ -93,7 +93,8 @@
     task_complete: ({ id }) => ({ ...db.tasks.find((t) => t.id === id), completed_at: "x" }),
     profile_update: ({ profile }) => profile,
     settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
-    update_check: () => null,
+    // window.__updateError makes the check fail with that message.
+    update_check: () => { if (window.__updateError) throw window.__updateError; return null; },
     sync_now: () => [],
     sync_info: () => ({
       key_store: "Windows Credential Manager",

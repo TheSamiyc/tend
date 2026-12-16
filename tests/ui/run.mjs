@@ -586,6 +586,20 @@ test("A profile can have its own reminder times", async () => {
   assert(r && r.event_lead_minutes === 30 && r.day_start === "07:15", JSON.stringify(r));
 });
 
+test("Checking for updates says plainly when nothing is published", async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => { window.__updateError = "No release has been published yet, so there's nothing to update to."; });
+  await page.addInitScript(mock);
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  await page.getByText("No release has been published yet, so there's nothing to update to.").waitFor();
+  assert(!(await page.getByText("Couldn't check for updates").count()), "no error prefix");
+  await page.evaluate(() => { window.__updateError = "http status: 500"; });
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  await page.getByText("Couldn't check for updates: http status: 500").waitFor();
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
