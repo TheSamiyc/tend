@@ -573,7 +573,7 @@ button.link { color: var(--accent-text); text-decoration: underline; min-height:
   .s2 { background: CanvasText; }
 }
 
-/* Claude in tend */
+/* The assistant in tend */
 .claude-chat { display: flex; flex-direction: column; gap: var(--space-3); max-width: 760px; min-height: calc(100vh - 140px); }
 .claude-log { flex: 1; display: flex; flex-direction: column; gap: var(--space-3); }
 .claude-msg { padding: var(--space-2) var(--space-3); border-radius: var(--radius); overflow-wrap: anywhere; }
@@ -593,6 +593,14 @@ button.link { color: var(--accent-text); text-decoration: underline; min-height:
 .claude-foot { margin: 0; }
 .claude-setup { max-width: 560px; display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; }
 .claude-setup p { margin: 0; }
+.ai-connections { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.ai-connections legend { padding: 0; margin-bottom: var(--space-1); color: var(--muted); font-size: var(--text-sm); }
+.ai-connection { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.ai-connection .radio { flex: 1; min-width: 12rem; }
+.ai-connection .row { gap: var(--space-1); }
+.ai-model-row { align-items: flex-end; gap: var(--space-2); }
+.ai-model-row .field { flex: 1; }
+.view-header .ai-switch { width: auto; flex: none; max-width: 100%; }
 
 /* ===== 4. Phones, motion, contrast themes ===== */
 

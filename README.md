@@ -13,7 +13,7 @@ A lightweight, local-first, open-source planner for Windows and Android.
 - **Time tracking and focus**: start a timer from any task, type in time spent, see the week's log; focus sessions with breaks (25/5 by default, your own lengths) and a notification when each one ends, on Android too
 - **Insights**: tasks done, time tracked, focus sessions and habits kept over a week, a month, 12 weeks or a year, next to the period before; plain counts, no scores, and you choose which charts show
 - **Profiles** for different parts of your life. Each profile is either *local only* (never leaves the device, unless you turn on Claude for it) or *synced* (encrypted, through a folder you choose such as Google Drive or Syncthing)
-- **Claude in tend**: chat with Claude about your plans and let it add or change tasks, events, habits, goals and notes. It uses your own Claude API key (kept in Windows Credential Manager or the Android Keystore), sees only the profiles you turn it on for, and shows you every change to allow or decline first
+- **AI assistant**: chat about your plans and let it add or change tasks, events, habits, goals and notes. Use Claude, ChatGPT, any model on OpenRouter, or your own OpenAI-compatible server, with your own API keys (kept in Windows Credential Manager or the Android Keystore, on that device only). Save several connections and switch between them in one tap. It sees only the profiles you turn it on for, and shows you every change to allow or decline first
 - **Claude via MCP**, so Claude Desktop can read and edit your tasks and events. You choose which profiles Claude can see
 - **Addons** that add features, change themes or connect other apps, with permissions you approve per profile
 
@@ -22,7 +22,7 @@ Built with [Tauri 2](https://tauri.app) and TypeScript. Your data lives in a SQL
 ## Status
 
 All four steps of the first version are in, and since then habits, time
-tracking, goals, notes, Insights and Claude in tend. Installers for Windows
+tracking, goals, notes, Insights and the AI assistant. Installers for Windows
 and Android are on the [releases page](https://github.com/TheSamiyc/tend/releases);
 [CHANGELOG.md](CHANGELOG.md) says what each version added. See
 [docs/PLAN.md](docs/PLAN.md) for the roadmap,

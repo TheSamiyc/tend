@@ -108,8 +108,8 @@ impl Server {
         Self { dir, in_app: false }
     }
 
-    /// For Claude inside the app: sees only profiles with "Let Claude in tend
-    /// see this profile" turned on.
+    /// For the assistant inside the app: sees only profiles with "Let the
+    /// assistant in tend see this profile" turned on.
     pub fn in_app(dir: PathBuf) -> Self {
         Self { dir, in_app: true }
     }
@@ -134,7 +134,7 @@ impl Server {
         let visible: Vec<&Profile> = mgr.list().iter().filter(|p| self.visible(p)).collect();
         if visible.is_empty() {
             return Err(if self.in_app {
-                "No profiles are shared with Claude in tend. Turn it on for a profile in Settings → Claude.".into()
+                "No profiles are shared with the assistant in tend. Turn it on for a profile in Settings → AI assistant.".into()
             } else {
                 "No profiles are shared with Claude. In tend, open a profile's settings and turn on \"Let Claude see this profile\".".into()
             });

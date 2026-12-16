@@ -332,39 +332,65 @@ edits within two seconds and refreshes.
 
 For development: `cargo run -p tend-mcp -- --data-dir <folder>`.
 
-## Claude in tend
+## The assistant in tend
 
-A chat view that talks to the Claude API with the person's own key, using the
+A chat view that talks to an AI service with the person's own key, using the
 same tools as the MCP server (`crates/tend-mcp/src/assistant.rs`).
 
-- **The key** is kept in Windows Credential Manager or the Android Keystore
-  (`src-tauri/src/claude.rs`; development builds on other systems use a file
-  only the user can read). The web view can save or remove it and ask whether
-  one is saved, never read it. It is not in profile files or synced data.
+- **Services** (`Provider`): Claude (Anthropic `/v1/messages`), ChatGPT
+  (OpenAI `/v1/responses`: OpenAI's current models need the Responses API
+  for tool calls), OpenRouter (`/api/v1/chat/completions`) and any other
+  server that speaks Chat Completions (Ollama, LM Studio, …), at an address
+  the person types: `https://`, or plain `http://` only for `localhost`.
+  The conversation keeps its messages in the service's own shape
+  (`Dialect`), so it stays with the service it started on.
+- **Connections**: service, name, model (and address for a custom server),
+  saved in `<data>/ai.json` (`src-tauri/src/ai.rs`). That file is outside
+  every profile, so sync never carries it. One connection is in use;
+  switching is `ai_connection_use` and starts a new chat. Models are
+  suggestions plus free text; "Load models" reads the service's `GET /models`
+  (OpenAI's list is filtered to chat models).
+- **Keys**: one OS credential entry per connection (`ai-key-<id>`) in Windows
+  Credential Manager or the Android Keystore (development builds on other
+  systems use files only the user can read). The web view can save or remove
+  a key and ask whether one is saved, never read it. A Claude key saved by
+  tend 0.3 (`claude-api-key`) becomes the connection `claude` the first time
+  `ai.json` is missing, and the UI moves the model it kept in
+  `localStorage["tend.claude.model"]` into that connection.
 - **Which profiles**: its own switch per profile, `in_app_claude`, off for
   every profile until turned on (separate from Claude Desktop's
   `claude_access`, which is on for the first profile). `Server::in_app` sees
   only those profiles.
 - **Changes need approval.** Tools marked read-only in their MCP annotations
   run straight away; any other tool call stops the loop and the app shows it
-  to allow or decline. A declined change goes back to Claude as an error
+  to allow or decline. A declined change goes back to the model as an error
   result. A new message declines anything still waiting.
-- **The request**: raw HTTP (there's no official Rust SDK) to
-  `/v1/messages` with `anthropic-version: 2026-10-21`, model chosen in
-  settings (Claude Opus 5.5 by default), adaptive thinking (the default),
-  effort `medium`, prompt caching, and the server-side refusal fallback
-  (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`; not for
-  Haiku). Claude's turns go back exactly as returned, thinking blocks
-  included. At most 12 requests per message; tool results over 100,000
-  characters are cut and say so.
-- **Privacy**: nothing is sent until the person writes to Claude. Then the
-  message and whatever Claude looks up with the tools go to Anthropic under
+- **Requests**: raw HTTP with `ureq`.
+  - Claude: `anthropic-version: 2026-10-21`, adaptive thinking (the
+    default), effort `medium`, prompt caching, and the server-side refusal
+    fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`;
+    only for the listed models, not Haiku). Claude's turns go back exactly
+    as returned, thinking blocks included.
+  - OpenAI: `store: false` (OpenAI keeps nothing) with
+    `include: ["reasoning.encrypted_content"]`, so reasoning goes back
+    encrypted; output items go back without their ids. A model that doesn't
+    reason refuses that `include`; the request is sent once more without it.
+  - Chat Completions: assistant turns go back with only `content`,
+    `tool_calls` and OpenRouter's `reasoning_details` (unchanged). Tool
+    arguments arrive as JSON text; text that isn't a JSON object fails that
+    call with a message the model can act on. OpenRouter requests carry its
+    app attribution headers (`HTTP-Referer`, `X-Title: tend`).
+  - At most 12 requests per message; tool results over 100,000 characters
+    are cut and say so.
+- **Privacy**: nothing is sent until the person writes. Then the message and
+  whatever the model looks up with the tools go to the service in use under
   their key. The conversation is kept in memory only, and forgotten on "New
-  chat", on switching profile, or when the app closes.
+  chat", on switching profile or connection, or when the app closes.
 
-Tests run offline: `assistant.rs` drives the loop against a scripted fake
-API, and `claude.rs` checks the real request (headers, body, error messages)
-against a one-request HTTP server on 127.0.0.1.
+Tests run offline: `assistant.rs` drives the loop for each dialect against a
+scripted fake API, and `ai.rs` checks connections, keys and the real
+requests (headers, body, error messages) against a one-request HTTP server on
+127.0.0.1.
 
 ## Addons
 

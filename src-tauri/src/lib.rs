@@ -2,11 +2,11 @@
 //! the same logic can be reused by the MCP server and by tests.
 
 mod addons;
+mod ai;
 #[cfg(target_os = "android")]
 mod android_alarms;
 #[cfg(target_os = "android")]
 mod android_sync;
-mod claude;
 mod keys;
 mod reminders;
 mod settings;
@@ -883,7 +883,7 @@ pub fn run() {
                 data_dir: dir,
                 changes: Mutex::new(vec![sync_tx, remind_tx]),
             });
-            app.manage(claude::ClaudeState::default());
+            app.manage(ai::AiState::default());
             if app.notification().permission_state()? != tauri_plugin_notification::PermissionState::Granted {
                 let _ = app.notification().request_permission();
             }
@@ -996,12 +996,14 @@ pub fn run() {
             task_set_goal,
             habit_set_goal,
             open_link,
-            claude::claude_status,
-            claude::claude_key_set,
-            claude::claude_key_remove,
-            claude::claude_reset,
-            claude::claude_send,
-            claude::claude_decide,
+            ai::ai_status,
+            ai::ai_connection_save,
+            ai::ai_connection_remove,
+            ai::ai_connection_use,
+            ai::ai_models,
+            ai::ai_reset,
+            ai::ai_send,
+            ai::ai_decide,
             notes_list,
             notes_about,
             note_get,
