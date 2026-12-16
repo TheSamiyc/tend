@@ -181,6 +181,14 @@ input[type="color"] { padding: 2px; width: 64px; }
   border-radius: var(--radius-sm); font: var(--text-xs)/1.4 var(--mono);
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto;
 }
+/* What's new, in the update prompt: scrolls when long. */
+.update-notes {
+  /* On --bg, not --panel: link colors are checked against --bg. */
+  max-height: 240px; overflow: auto; padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+}
+.update-notes .markdown { font-size: var(--text-sm); line-height: 1.5; }
+.update-notes .markdown > :last-child { margin-bottom: 0; }
 .empty { color: var(--muted); text-align: center; padding: 40px var(--space-4); }
 .spacer { flex: 1; }
 ul.plain { list-style: none; margin: 0 0 var(--space-2); padding: 0; }

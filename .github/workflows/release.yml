@@ -1,10 +1,13 @@
 name: Release
 
 # Publish a new version: Actions → Release → Run workflow, and type the
-# version (for example 0.2.0). This builds the Windows installer, signs it
-# for the in-app updater, and publishes a GitHub release with latest.json,
-# which installed copies of tend check for updates. It also adds a signed
-# Android APK (tend-android.apk) to the same release.
+# version (for example 0.3.0). It must be the version the repository is at
+# (node scripts/version.mjs) and have a section in CHANGELOG.md, which
+# becomes the release notes and the text of the update prompt. This builds
+# the Windows installer, signs it for the in-app updater, and publishes a
+# GitHub release with latest.json, which installed copies of tend check for
+# updates. It also adds a signed Android APK (tend-android.apk) to the same
+# release, then checks the published release the way the updater will.
 #
 # Needs these repository secrets (Settings → Secrets and variables → Actions):
 #   TAURI_SIGNING_PRIVATE_KEY           the updater private key
@@ -20,7 +23,7 @@ on:
         description: Version to publish, like 0.2.0 (must be higher than the last one)
         required: true
       notes:
-        description: What's new (shown in the update prompt)
+        description: What's new, only to replace the CHANGELOG.md section (leave empty)
         required: false
         default: ""
 
@@ -28,31 +31,58 @@ permissions:
   contents: write
 
 jobs:
+  # The version, the notes and the last release, checked before anything builds.
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      previous: ${{ steps.check.outputs.previous }}
+      notes: ${{ steps.check.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version must look like 1.2.3"; exit 1
+          fi
+          repo=$(node scripts/version.mjs)
+          if [ "$repo" != "$VERSION" ]; then
+            echo "::error::The repository is at $repo, not $VERSION. Run node scripts/version.mjs $VERSION in a pull request first."; exit 1
+          fi
+          # The last published version, or nothing before the first release.
+          previous=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>/dev/null || true)
+          previous=${previous#v}
+          [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || previous=""
+          if [ -n "$previous" ] && ! node -e '
+            const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
+            process.exit((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0 ? 0 : 1);
+          ' "$VERSION" "$previous"; then
+            echo "::error::$VERSION isn't higher than the last release, $previous"; exit 1
+          fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          if [ -z "$NOTES" ]; then NOTES=$(node scripts/release-notes.mjs "$VERSION"); fi
+          {
+            echo "notes<<END_OF_NOTES_$GITHUB_RUN_ID"
+            echo "$NOTES"
+            echo "END_OF_NOTES_$GITHUB_RUN_ID"
+          } >> "$GITHUB_OUTPUT"
+
   # Nothing is published unless every check passes on the commit being released.
   checks:
+    needs: prepare
     uses: ./.github/workflows/ci.yml
 
   windows:
-    needs: checks
+    needs: [prepare, checks]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Check the version
-        shell: bash
-        run: |
-          if ! [[ "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Version must look like 1.2.3"; exit 1
-          fi
-      - name: Set the version
-        shell: bash
-        run: |
-          node -e '
-            const fs = require("fs");
-            const p = "src-tauri/tauri.conf.json";
-            const c = JSON.parse(fs.readFileSync(p, "utf8"));
-            c.version = process.argv[1];
-            fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");
-          ' "${{ inputs.version }}"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
@@ -68,7 +98,7 @@ jobs:
         with:
           tagName: v${{ inputs.version }}
           releaseName: tend ${{ inputs.version }}
-          releaseBody: ${{ inputs.notes }}
+          releaseBody: ${{ needs.prepare.outputs.notes }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
@@ -81,15 +111,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Set the version
-        run: |
-          node -e '
-            const fs = require("fs");
-            const p = "src-tauri/tauri.conf.json";
-            const c = JSON.parse(fs.readFileSync(p, "utf8"));
-            c.version = process.argv[1];
-            fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");
-          ' "${{ inputs.version }}"
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -121,3 +142,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "v${{ inputs.version }}" tend-android.apk --clobber
+
+  # Downloads what was just published, as an installed copy would, and checks
+  # the installer's signature against the updater key in tauri.conf.json.
+  verify:
+    needs: [prepare, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - env:
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
+        run: node scripts/check-release.mjs "$VERSION" ${PREVIOUS:+--from "$PREVIOUS"}

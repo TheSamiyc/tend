@@ -38,8 +38,14 @@ Agreed on 2026-12-14. Windows and Android first.
 - Addons are turned on per profile
 - Polished addon tooling and sample addons come after v1
 
+## After v1 (done)
+- Habits, and a history of completed tasks
+- Time tracking and focus sessions
+- Goals with milestones, and Markdown notes
+- Insights: counts of what got done, with charts you choose
+- In-app Claude chat with your own API key, opt-in per profile
+- Release notes from `CHANGELOG.md`, one version across all files, and a check of each published release
+
 ## Later
 - Final app name
-- In-app Claude chat
-- Time tracking and habits
 - A dedicated sync service

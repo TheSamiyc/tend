@@ -89,6 +89,8 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                              # core, MCP and app shell
 npm run test:ui                                     # needs Playwright's Chromium
+node scripts/version.mjs                            # the version is the same everywhere
+node --test tests/release-check.test.mjs            # release scripts
 ```
 
 The UI tests (`tests/ui`) run the real frontend in Chromium with a mocked
@@ -392,11 +394,31 @@ version. Settings → Updates has a "Check for updates" button too. An update
 only installs if it is signed with the updater key; the public half is in
 `tauri.conf.json` under `plugins.updater.pubkey`.
 
-To publish a version: Actions → **Release** → Run workflow, enter the version
-(higher than the last one, like `0.2.0`) and optional notes. The workflow
-builds and signs the installer and publishes the GitHub release with
-`latest.json`. It needs the repository secrets `TAURI_SIGNING_PRIVATE_KEY`
-and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Releases have to be downloadable
+tend's version is written in `package.json`, `package-lock.json`,
+`tauri.conf.json` (the version the app reports and the updater compares),
+`Cargo.toml` and `Cargo.lock`. `node scripts/version.mjs` prints it and fails
+if those disagree (CI runs it); `node scripts/version.mjs 0.4.0` sets it
+everywhere.
+
+To publish a version:
+
+1. In a pull request, set the new version with `node scripts/version.mjs
+   <version>` and add a `## <version>` section to `CHANGELOG.md` saying what's
+   new, in plain words. That section becomes the release notes and the text
+   of the update prompt (shown as Markdown, so keep each item on one line).
+2. Once it's merged: Actions → **Release** → Run workflow, and enter the same
+   version. Leave the notes empty to use the changelog.
+
+The workflow refuses a version that isn't the repository's, isn't higher than
+the last release, or has no changelog section. It runs every CI check, builds
+and signs the installer, publishes the GitHub release with `latest.json`,
+adds the Android APK, and then runs `node scripts/check-release.mjs`, which
+does what an installed copy does: reads `latest.json`, downloads the
+installer it names and verifies its signature against the updater key in
+`tauri.conf.json`, and checks the APK is there. Run it yourself any time,
+for example `node scripts/check-release.mjs 0.2.0`. The workflow needs the
+repository secrets `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Releases have to be downloadable
 without signing in, so the repository must be public.
 
 On Android, tend checks the same `latest.json` and, when there's a newer
