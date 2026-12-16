@@ -179,6 +179,23 @@ part by part, newest stamp first, and tells the window with `layout-changed`
 or `look-changed`. A computer and a phone have separate layouts; Appearance
 offers to copy the other one's.
 
+## Level 3: themes, addons and safe mode
+
+Beyond the Appearance page and Edit mode:
+
+- A theme file can carry `layouts` (see THEMES.md). They sit under the
+  profile's own parts: `src/layout.ts` (`setThemeLayouts`, `deviceLayout`)
+  layers them, and `changeLayout` only saves a part that differs from the
+  theme's or that the profile already had.
+- Addons can add widgets and command bar entries (`src/addons.ts`, see
+  ADDONS.md). A widget is a sandboxed frame like the addon's own page, with
+  the same permission checks; tend draws its heading and a "From the addon"
+  line.
+- Safe mode (`src/safemode.ts`) starts without addons, theme files, the saved
+  look and the layouts, and doesn't write any of them. It is asked for from
+  the command bar or Appearance, or chosen by itself after two starts in a row
+  that didn't finish drawing the first page.
+
 ## Checking a change
 
 `npm run test:ui` runs these checks:

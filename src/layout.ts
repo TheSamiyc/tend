@@ -7,6 +7,7 @@
 
 import { api } from "./api";
 import { attempt, isPhone } from "./dom";
+import { safeMode } from "./safemode";
 
 export type Device = "desktop" | "phone";
 export const device: Device = isPhone ? "phone" : "desktop";
@@ -65,7 +66,8 @@ export function onLayoutReplaced(fn: () => void) {
 /** Read the open profile's layouts (once per profile; `force` reads again). */
 export async function loadLayouts(profile: string, force = false) {
   if (!force && docProfile === profile) return;
-  const text = await api.layoutGet().catch(() => "");
+  // Safe mode: tend's own layouts; the file is left as it is.
+  const text = safeMode ? "" : await api.layoutGet().catch(() => "");
   let parsed: unknown = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
   doc = parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -74,15 +76,38 @@ export async function loadLayouts(profile: string, force = false) {
   for (const fn of listeners) fn();
 }
 
-/** This device's layouts. Parts are checked by the functions below. */
-export function deviceLayout(): DeviceLayout {
+/** The look's theme layouts for this device: used for each part the profile hasn't arranged. */
+let themeParts: DeviceLayout = {};
+
+/** Called when the look changes (src/appearance.ts). */
+export function setThemeLayouts(layouts: { desktop?: Record<string, unknown>; phone?: Record<string, unknown> }) {
+  const next = layouts[device] ?? {};
+  if (JSON.stringify(next) === JSON.stringify(themeParts)) return;
+  themeParts = next as DeviceLayout;
+  for (const fn of listeners) fn();
+}
+
+/** What the profile itself arranged on this device. */
+function ownLayout(): DeviceLayout {
   const d = doc[device];
   return d && typeof d === "object" && !Array.isArray(d) ? d : {};
 }
 
-/** Change this device's layouts and save them. */
+/** This device's layouts: the profile's own parts over the theme's. Parts are checked by the functions below. */
+export function deviceLayout(): DeviceLayout {
+  return { ...themeParts, ...ownLayout() };
+}
+
+/** Change this device's layouts and save them. A part still the same as the theme's stays the theme's. */
 export async function changeLayout(fn: (d: DeviceLayout) => DeviceLayout) {
-  await save({ ...doc, [device]: fn({ ...deviceLayout() }) });
+  const own = ownLayout();
+  const next = fn({ ...deviceLayout() });
+  const keep: DeviceLayout = {};
+  for (const [k, v] of Object.entries(next) as [keyof DeviceLayout, unknown][]) {
+    if (v === undefined) continue;
+    if (k in own || JSON.stringify(v) !== JSON.stringify(themeParts[k])) (keep as Record<string, unknown>)[k] = v;
+  }
+  await save({ ...doc, [device]: keep });
 }
 
 /** The profile's own look, or null for the app's. */
@@ -96,6 +121,18 @@ export async function setProfileLook(look: unknown) {
   await save(next);
 }
 
+/** This profile's layouts as a theme file holds them ("Save as theme" with the layout). */
+export function layoutsForTheme(): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const dev of ["desktop", "phone"] as const) {
+    const d = dev === device ? deviceLayout() : (doc[dev] ?? {});
+    const parts = Object.fromEntries(Object.entries(d).filter(([k, v]) =>
+      ["dashboard", "today", "nav", "bottom", "details"].includes(k) && v !== undefined));
+    if (Object.keys(parts).length) out[dev] = JSON.parse(JSON.stringify(parts));
+  }
+  return out;
+}
+
 /** The other kind of device's layout, if it has one (to copy to this one). */
 export function otherDeviceLayout(): DeviceLayout | null {
   const d = doc[device === "phone" ? "desktop" : "phone"];
@@ -106,6 +143,7 @@ export function otherDeviceLayout(): DeviceLayout | null {
 async function save(next: LayoutDoc) {
   next.stamps = stampChanges(doc, next);
   doc = next;
+  if (safeMode) return;
   await attempt(() => api.layoutSet(JSON.stringify(doc, null, 2)));
 }
 

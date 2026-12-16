@@ -7,6 +7,38 @@
   "required": ["tend_theme"],
   "additionalProperties": false,
   "$defs": {
+    "deviceLayout": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dashboard": { "$ref": "#/$defs/blocks" },
+        "today": { "$ref": "#/$defs/blocks" },
+        "nav": {
+          "type": "object",
+          "properties": {
+            "order": { "type": "array", "items": { "type": "string" } },
+            "hidden": { "type": "array", "items": { "type": "string" } },
+            "names": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 40 } }
+          }
+        },
+        "bottom": { "type": "array", "items": { "type": "string" }, "maxItems": 5 },
+        "details": { "enum": ["popup", "panel"] }
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "required": ["id", "type"],
+        "properties": {
+          "id": { "type": "string", "maxLength": 64 },
+          "type": { "type": "string", "description": "A widget type (\"today\", \"month\", \"addon:<id>:<name>\") or one of Today's parts (\"today:quick-add\", \"today:tasks\")." },
+          "size": { "enum": ["s", "m", "l"] },
+          "config": { "type": "object" }
+        }
+      }
+    },
     "element": {
       "type": "object",
       "additionalProperties": false,
@@ -68,6 +100,15 @@
       "properties": {
         "sidebar": { "enum": ["left", "right"] },
         "start": { "enum": ["dashboard", "today", "upcoming", "all", "calendar", "habits", "goals", "notes", "time", "insights", "assistant"] }
+      }
+    },
+    "layouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where things are, per kind of device, in the same form as a profile's layout file. Used for each part the profile hasn't arranged itself. Each part's contents are checked when used. At most 64 KB.",
+      "properties": {
+        "desktop": { "$ref": "#/$defs/deviceLayout" },
+        "phone": { "$ref": "#/$defs/deviceLayout" }
       }
     },
     "elements": {

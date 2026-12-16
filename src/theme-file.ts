@@ -97,7 +97,15 @@ export interface ThemeDoc {
   density?: Density;
   layout?: { sidebar?: SidebarSide; start?: StartPage };
   elements?: Partial<Record<ElementKind, ElementStyle>>;
+  /** Where things are, per kind of device, as in a profile's layout file. Used where the profile hasn't arranged that part itself. */
+  layouts?: ThemeLayouts;
 }
+
+export type LayoutPart = "dashboard" | "today" | "nav" | "bottom" | "details";
+export const LAYOUT_PARTS: LayoutPart[] = ["dashboard", "today", "nav", "bottom", "details"];
+export type ThemeLayouts = Partial<Record<"desktop" | "phone", Partial<Record<LayoutPart, unknown>>>>;
+/** A theme's layouts can't be bigger than this (as JSON). */
+const MAX_LAYOUTS = 64 * 1024;
 
 /** A theme with every part filled in, ready to show. */
 export interface Resolved {
@@ -111,6 +119,8 @@ export interface Resolved {
   layout: { sidebar: SidebarSide; start: StartPage };
   /** Per kind of element; colors already readable, per mode. */
   elements: Partial<Record<ElementKind, { font?: string; size?: number; radius?: number; color?: { light: string; dark: string } }>>;
+  /** Parts are checked when used (src/layout.ts), like a profile's own. */
+  layouts: ThemeLayouts;
   /** Colors that were changed so they stay readable, in plain words. */
   fixes: string[];
 }
@@ -204,7 +214,7 @@ export function checkTheme(input: unknown, whole = true): Checked {
   if (!isObj(input)) throw new Error("A theme must be a JSON object, like { \"tend_theme\": 1, ... }.");
   const notes: string[] = [];
   const out: ThemeDoc = {};
-  const known = new Set(["tend_theme", "name", "author", "description", "mode", "colors", "accent", "font", "shape", "density", "layout", "elements", "$schema"]);
+  const known = new Set(["tend_theme", "name", "author", "description", "mode", "colors", "accent", "font", "shape", "density", "layout", "elements", "layouts", "$schema"]);
 
   if (whole) {
     const v = input.tend_theme;
@@ -343,8 +353,33 @@ export function checkTheme(input: unknown, whole = true): Checked {
     }
   }
 
+  if (input.layouts !== undefined) {
+    const layouts = checkLayouts(input.layouts, notes);
+    if (layouts) out.layouts = layouts;
+  }
+
   for (const k of Object.keys(input)) if (!known.has(k)) notes.push(`"${k}" isn't part of a tend theme, so it was left out.`);
   return { theme: out, notes };
+}
+
+/** The outline of a theme's "layouts"; what's inside each part is checked when it is used. */
+function checkLayouts(raw: unknown, notes: string[]): ThemeLayouts | null {
+  if (!isObj(raw)) { notes.push(`"layouts" must be an object with "desktop" and/or "phone".`); return null; }
+  let size = 0;
+  try { size = JSON.stringify(raw).length; } catch { size = Infinity; }
+  if (size > MAX_LAYOUTS) { notes.push(`"layouts" is too big (over ${MAX_LAYOUTS / 1024} KB), so it was left out.`); return null; }
+  const out: ThemeLayouts = {};
+  for (const [dev, parts] of Object.entries(raw)) {
+    if (dev !== "desktop" && dev !== "phone") { notes.push(`"layouts.${dev}" isn't a kind of device; use "desktop" or "phone".`); continue; }
+    if (!isObj(parts)) { notes.push(`"layouts.${dev}" must be an object.`); continue; }
+    const d: Partial<Record<LayoutPart, unknown>> = {};
+    for (const [part, value] of Object.entries(parts)) {
+      if (!LAYOUT_PARTS.includes(part as LayoutPart)) { notes.push(`"layouts.${dev}.${part}" isn't something a theme can arrange; use ${LAYOUT_PARTS.join(", ")}.`); continue; }
+      d[part as LayoutPart] = JSON.parse(JSON.stringify(value));
+    }
+    if (Object.keys(d).length) out[dev] = d;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
@@ -363,6 +398,13 @@ export function layer(under: ThemeDoc, over: ThemeDoc): ThemeDoc {
   if (under.font || over.font) out.font = { ...under.font, ...over.font };
   if (under.shape || over.shape) out.shape = { ...under.shape, ...over.shape };
   if (under.layout || over.layout) out.layout = { ...under.layout, ...over.layout };
+  if (under.layouts || over.layouts) {
+    out.layouts = {};
+    for (const dev of ["desktop", "phone"] as const) {
+      const d = { ...under.layouts?.[dev], ...over.layouts?.[dev] };
+      if (Object.keys(d).length) out.layouts[dev] = d;
+    }
+  }
   if (under.elements || over.elements) {
     const els: NonNullable<ThemeDoc["elements"]> = {};
     for (const k of ELEMENT_KINDS) {
@@ -424,6 +466,7 @@ export function resolve(doc: ThemeDoc): Resolved {
     density: doc.density ?? "comfortable",
     layout: { sidebar: doc.layout?.sidebar ?? "left", start: doc.layout?.start ?? "dashboard" },
     elements,
+    layouts: doc.layouts ?? {},
     fixes: [...new Set(fixes)],
   };
 }
@@ -542,7 +585,7 @@ export function themeCss(r: Resolved, mode: "light" | "dark"): string {
 }
 
 /** The theme as a file: every part written out, so it looks the same anywhere. */
-export function toFile(r: Resolved, meta: { name: string; author?: string; description?: string }): ThemeDoc {
+export function toFile(r: Resolved, meta: { name: string; author?: string; description?: string }, layouts?: ThemeLayouts): ThemeDoc {
   return {
     tend_theme: THEME_VERSION,
     name: meta.name,
@@ -556,6 +599,7 @@ export function toFile(r: Resolved, meta: { name: string; author?: string; descr
     density: r.density,
     layout: { ...r.layout },
     ...(Object.keys(r.elements).length ? { elements: fileElements(r) } : {}),
+    ...(layouts && Object.keys(layouts).length ? { layouts } : {}),
   };
 }
 

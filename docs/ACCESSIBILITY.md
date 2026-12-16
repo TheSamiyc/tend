@@ -34,6 +34,12 @@ assistive technology yet.
   [THEMES.md](THEMES.md)). The High contrast theme and Windows contrast themes
   (`forced-colors`) are supported.
 - **Reduced motion** stops all transitions.
+- **Safe mode.** If a theme, layout or addon makes tend hard to use, "Restart
+  in safe mode" (command bar, or Appearance → Start over) starts tend with the
+  default look and layout and no addons, without changing anything on disk.
+  tend also starts in safe mode by itself after two starts that didn't finish.
+- **Addon widgets** are frames with the widget's name as their title. What is
+  inside is the addon's, so its accessibility depends on the addon.
 
 ## What the tests check
 

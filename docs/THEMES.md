@@ -100,6 +100,32 @@ JSON.
 | `layout.start` | The page tend opens to: `dashboard`, `today`, `upcoming`, `all`, `calendar`, `habits`, `goals`, `notes`, `time`, `insights` or `assistant`. | `dashboard` |
 | `elements.<kind>` | How one kind of element differs, everywhere: `headings`, `sidebar`, `tasks` (task and habit rows), `widgets` (widgets and cards) or `buttons`. Each may have `font` (as `font.family`), `size` (percent of the base text size, 80 to 160), `color` (its text, as hex; not for buttons) and `radius` (0 to 20; not for headings). Edit mode's Restyle writes these. | none |
 
+### Layouts in a theme
+
+A theme can also say where things are, with `layouts`: per kind of device
+(`desktop`, `phone`), any of `dashboard` and `today` (lists of blocks),
+`nav` (`order`, `hidden`, `names`), `bottom` (up to 5 view ids) and
+`details` (`popup` or `panel`), in the same form as a profile's layout file.
+A part the profile has arranged itself wins; the theme's is used for the
+rest, and **Reset the layout** goes back to the theme's. **Save as theme**
+can include the open profile's layout.
+
+```json
+"layouts": {
+  "desktop": {
+    "dashboard": [
+      { "id": "q", "type": "quick-add", "size": "l" },
+      { "id": "m", "type": "month", "size": "m" }
+    ],
+    "nav": { "order": ["dashboard", "calendar", "today"], "hidden": ["insights"] }
+  }
+}
+```
+
+Every part is checked when it is used, like a profile's own: a widget type
+that doesn't exist shows as "not available", and a part that makes no sense
+falls back to tend's default.
+
 An element's own color goes through the same check as the theme's colors: if
 it wouldn't read on the background and panels, tend darkens or lightens it, in
 each mode.

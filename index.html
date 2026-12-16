@@ -14,7 +14,9 @@
       try {
         const root = document.documentElement;
         const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-        const boot = JSON.parse(localStorage.getItem("tend.boot") || "null");
+        // Not in safe mode (src/safemode.ts): then tend starts with its default look.
+        const safe = sessionStorage.getItem("tend.safe") === "1" || Number(localStorage.getItem("tend.starts") || 0) >= 2;
+        const boot = safe ? null : JSON.parse(localStorage.getItem("tend.boot") || "null");
         const mode = boot && boot.mode !== "system" ? boot.mode : dark ? "dark" : "light";
         root.dataset.mode = mode;
         if (boot) {
