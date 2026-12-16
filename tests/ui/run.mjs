@@ -848,6 +848,104 @@ test("Focus lengths are set on the device and used", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("Goals show progress and open to their milestones, tasks and habits", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  const bar = page.getByRole("progressbar", { name: "Run a 10k progress" });
+  // One milestone of two, and "Water plants" not done: a third.
+  assert((await bar.getAttribute("aria-valuenow")) === "33", await bar.getAttribute("aria-valuenow"));
+  await page.getByText("1 of 2 milestones · 0 of 1 tasks").waitFor();
+  await page.locator(".goal-card-body", { hasText: "Run a 10k" }).click();
+  await page.getByRole("heading", { name: "Run a 10k" }).waitFor();
+  await page.getByText("For the spring race.").waitFor();
+  await page.getByLabel("Done: Run 8k").check();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "milestone_set_done"));
+  const [m] = await calls(page, "milestone_set_done");
+  assert(m.args.id === "m2" && m.args.done === true, JSON.stringify(m.args));
+  await page.getByLabel("New milestone").fill("Run 10k");
+  await page.getByLabel("New milestone").press("Enter");
+  await page.getByRole("button", { name: "Run 10k", exact: true }).waitFor();
+  assert((await calls(page, "milestone_add"))[0].args.goalId === "g1", "added to the goal");
+  await page.getByRole("button", { name: "Delete milestone Run 10k" }).click();
+  await page.getByText('Deleted "Run 10k".').waitFor();
+  const tasks = page.getByRole("region", { name: "Tasks" });
+  await tasks.getByText("Water plants").waitFor();
+  await page.getByRole("button", { name: "Unlink Water plants" }).click();
+  await tasks.getByText("Water plants").waitFor({ state: "detached" });
+  const [u] = await calls(page, "task_set_goal");
+  assert(u.args.taskId === "t1" && u.args.goalId === null, JSON.stringify(u.args));
+  await page.getByRole("button", { name: "Link a habit…" }).click();
+  await page.locator("dialog[open]").getByLabel("Habit").selectOption({ label: "Stretch" });
+  await page.getByRole("button", { name: "Link", exact: true }).click();
+  await page.getByRole("region", { name: "Habits" }).getByText("Stretch").waitFor();
+  const [hl] = await calls(page, "habit_set_goal");
+  assert(hl.args.habitId === "h2" && hl.args.goalId === "g1", JSON.stringify(hl.args));
+  await page.getByRole("button", { name: "Back to goals" }).click();
+  await page.getByRole("heading", { name: "Goals" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A goal can be added, changed, reached and deleted with undo", async () => {
+  const { page, errors } = await openWith(() => { window.__keepCreated = true; });
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("button", { name: "New goal" }).click();
+  const d = page.locator("dialog[open]");
+  await d.getByLabel("Title").fill("Learn Spanish");
+  await d.getByLabel("Target date (optional)").fill("2027-06-30");
+  await d.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("heading", { name: "Learn Spanish" }).waitFor();
+  const [c] = await calls(page, "goal_create");
+  assert(c.args.input.title === "Learn Spanish" && c.args.input.due === "2027-06-30", JSON.stringify(c.args));
+  await page.getByText("Add milestones, tasks or habits").count();
+  // A task added here counts toward it.
+  await page.getByLabel("New task for this goal").fill("Book a class");
+  await page.getByLabel("New task for this goal").press("Enter");
+  await page.getByRole("region", { name: "Tasks" }).getByText("Book a class").waitFor();
+  const [link] = await calls(page, "task_set_goal");
+  assert(link.args.goalId === "g2", JSON.stringify(link.args));
+  await page.getByRole("button", { name: "Edit…" }).click();
+  await d.getByLabel("Title").fill("Learn Spanish (B1)");
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("heading", { name: "Learn Spanish (B1)" }).waitFor();
+  await page.getByRole("button", { name: "Mark reached" }).click();
+  await page.getByText('Reached "Learn Spanish (B1)".').waitFor();
+  await page.getByRole("button", { name: "Reopen" }).waitFor();
+  await page.getByRole("button", { name: "Edit…" }).click();
+  await d.getByRole("button", { name: "Delete" }).click();
+  await page.getByText(/Deleted "Learn Spanish \(B1\)"/).waitFor();
+  await page.getByRole("heading", { name: "Goals" }).waitFor();
+  await page.getByRole("button", { name: "Undo" }).last().click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "goal_restore"));
+  // It was reached, so it shows with the reached ones.
+  await page.getByRole("button", { name: "Show reached" }).click();
+  await page.locator(".goal-card.reached", { hasText: "Learn Spanish" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A task's or habit's goal is chosen in its dialog", async () => {
+  const { page, errors } = await open();
+  await page.locator(".task-body", { hasText: "Answer email" }).click();
+  const d = page.locator("dialog[open]");
+  await d.locator("select[name=goal]").selectOption({ label: "Run a 10k" });
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_set_goal"));
+  const [t] = await calls(page, "task_set_goal");
+  assert(t.args.taskId === "t3" && t.args.goalId === "g1", JSON.stringify(t.args));
+  // Unchanged: nothing sent.
+  await page.locator(".task-body", { hasText: "Water plants" }).click();
+  assert((await d.locator("select[name=goal]").inputValue()) === "g1", "shows its goal");
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "task_update").length === 2);
+  assert((await calls(page, "task_set_goal")).length === 1, "no change, no call");
+  await page.getByRole("button", { name: "Habits" }).click();
+  await page.locator(".habit-body", { hasText: "Drink water" }).click();
+  await d.locator("select[name=goal]").selectOption({ label: "Run a 10k" });
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "habit_set_goal"));
+  assert((await calls(page, "habit_set_goal"))[0].args.habitId === "h1", "the habit");
+  assert(errors.length === 0, errors.join("; "));
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
@@ -877,6 +975,12 @@ for (const scheme of ["light", "dark"]) {
     await page.getByLabel("Schedule").selectOption("days");
     await check("new habit", "dialog[open]");
     await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Goals", exact: true }).click();
+    await page.locator(".goal-card").first().waitFor();
+    await check("goals");
+    await page.locator(".goal-card-body").first().click();
+    await page.getByRole("region", { name: "Milestones" }).waitFor();
+    await check("goal");
     await page.getByRole("button", { name: "Time", exact: true }).click();
     await page.locator(".time-entry").first().waitFor();
     await check("time");
@@ -961,6 +1065,13 @@ test("On a phone every control is big enough to tap", async () => {
   await page.getByLabel("Schedule").selectOption("days");
   problems.push(...await small("new habit"));
   await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.locator(".goal-card").first().waitFor();
+  problems.push(...await small("goals"));
+  await page.locator(".goal-card-body").first().click();
+  await page.getByRole("region", { name: "Milestones" }).waitFor();
+  problems.push(...await small("goal"));
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Time", exact: true }).click();
   await page.locator(".time-entry").first().waitFor();

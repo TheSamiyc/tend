@@ -253,6 +253,38 @@ CREATE TABLE time_entries (
 CREATE INDEX time_entries_start ON time_entries(start);
 CREATE INDEX time_entries_task ON time_entries(task_id);
 "#,
+    r#"
+-- Goals: something bigger, with milestones, and the tasks and habits that
+-- count toward it (tasks.goal_id, habits.goal_id).
+CREATE TABLE goals (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    due TEXT,
+    color TEXT,
+    completed_at TEXT,
+    archived INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE goal_milestones (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    due TEXT,
+    done_at TEXT,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX goal_milestones_goal ON goal_milestones(goal_id);
+ALTER TABLE tasks ADD COLUMN goal_id TEXT;
+ALTER TABLE habits ADD COLUMN goal_id TEXT;
+CREATE INDEX tasks_goal ON tasks(goal_id);
+"#,
 ];
 
 impl Store {

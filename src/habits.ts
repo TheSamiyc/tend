@@ -4,6 +4,7 @@ import { api, Habit, HabitDay, HabitInput, HabitKind, HabitStatus } from "./api"
 import { attempt, closeDialogOf, dialog, field, formatDuration, h, parseDuration, parseLocal, toast } from "./dom";
 import { refresh } from "./main";
 import { icon } from "./icons";
+import { goalField, saveGoalChoice } from "./goals";
 
 const DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -186,6 +187,7 @@ export async function editHabit(existing: Habit | null) {
     schedule.el,
     hb ? h("p", { class: "hint" }, "A new schedule counts from today. Past days keep the one they had.") : null,
     field("Remind me at (optional)", remind),
+    goalField(hb?.goal_id),
     hb ? h("label", { class: "check" }, archived, h("span", {}, "Archived (hidden, history kept)")) : null,
   ].filter((n): n is HTMLElement => n !== null), hb ? "Save" : "Add", del);
   if (removed && hb) {
@@ -220,6 +222,7 @@ export async function editHabit(existing: Habit | null) {
     rrule,
   };
   const ok = await attempt(() => (hb ? api.habitUpdate(hb.id, input) : api.habitCreate(input)));
+  if (ok) await saveGoalChoice("habit", ok.id, hb?.goal_id, data);
   if (ok) await refresh();
 }
 

@@ -9,6 +9,7 @@ import { icon } from "./icons";
 import { editEvent } from "./calendar";
 import { reminderField } from "./reminders";
 import { taskTimerButton } from "./timer";
+import { goalField, saveGoalChoice } from "./goals";
 
 /** Open an event found by search: the whole event, or series. */
 function openEvent(e: CalEvent) {
@@ -125,6 +126,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   // Date-only until a time is set: the reminder labels follow.
   const remind = reminderField(t.reminders, "task", () => !time.value);
   time.addEventListener("input", () => remind.refresh());
+  const goalEl = goalField(t.goal_id);
   // Time tracked on it, filled in once known.
   const spentHint = h("p", { class: "hint", hidden: true });
   if (task) {
@@ -152,6 +154,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
     spentHint,
     h("div", { class: "row" }, field("Repeat", repeatSelect("rrule", t.rrule)), field("Priority", priority)),
     h("div", { class: "row" }, field("List", list), field("Tags", tags)),
+    ...(goalEl ? [goalEl] : []),
     field("Notes", notes),
   ], task ? "Save" : "Add", del && task && !task.parent_id
     ? h("span", { class: "row" }, del, h("button", { type: "button", class: "ghost", onclick: (e: Event) => {
@@ -190,6 +193,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
     reminders: remind.value(),
   };
   const ok = await attempt(() => (task ? api.taskUpdate(task.id, input) : api.taskCreate(input)));
+  if (ok) await saveGoalChoice("task", ok.id, task ? task.goal_id : null, data);
   if (ok) await refresh();
 }
 

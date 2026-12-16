@@ -133,6 +133,18 @@ A habit with `remind_at` reminds on its due days at that time, key
 `habit:<id>:<date>`, until the day is done. Archived habits are hidden and
 their history kept.
 
+### Goals
+
+A goal (`goals`) has a title, notes, an optional target date, and
+milestones (`goal_milestones`). Tasks and habits count toward one goal each
+through their `goal_id`, set only with `set_task_goal` / `set_habit_goal` so
+that editing a task or habit never drops it. Progress is the share of parts
+done: each milestone and each one-off task is one part, done or not; each
+habit is one part worth its 30-day rate; repeating tasks are listed but don't
+count (they never finish). With no parts, progress is `None`. Deleting a goal
+soft-deletes it and leaves its tasks and habits alone, still pointing at it,
+so restoring it brings the links back.
+
 ### Time tracking and focus
 
 Timers, typed-in time, focus sessions and their breaks are all rows in
@@ -271,7 +283,8 @@ Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filt
 `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`,
 `create_event`, `update_event`, `delete_event`, `search`, `list_habits`,
 `log_habit`, `create_habit`, `get_timer`, `start_timer`, `stop_timer`,
-`list_time_entries`, `log_time`. Every tool takes an optional
+`list_time_entries`, `log_time`, `list_goals`, `create_goal`,
+`link_to_goal`, `complete_milestone`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.
 
 Only profiles with "Let Claude see this profile" are visible; others act as

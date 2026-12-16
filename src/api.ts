@@ -105,6 +105,7 @@ export interface Habit {
   /** The repeat rule in use from today on. */
   rrule: string;
   created_at: string;
+  goal_id?: string | null;
 }
 
 export interface HabitInput {
@@ -133,6 +134,43 @@ export interface HabitStatus {
   /** The last 7 days, today last. */
   week: HabitDay[];
   rate_30: number | null;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  notes: string;
+  /** Target date, YYYY-MM-DD. */
+  due: string | null;
+  color: string | null;
+  completed_at: string | null;
+  archived: boolean;
+  created_at: string;
+}
+
+export interface GoalInput {
+  title: string;
+  notes: string;
+  due: string | null;
+  color: string | null;
+  archived: boolean;
+}
+
+export interface Milestone {
+  id: string;
+  goal_id: string;
+  title: string;
+  due: string | null;
+  done_at: string | null;
+}
+
+export interface GoalStatus {
+  goal: Goal;
+  milestones: Milestone[];
+  tasks: { id: string; title: string; due: string | null; done: boolean; repeats: boolean }[];
+  habits: { id: string; name: string; rate_30: number | null; streak: number }[];
+  /** 0 to 1, or null when nothing counts toward it yet. */
+  progress: number | null;
 }
 
 export type TimeKind = "track" | "focus" | "break";
@@ -186,6 +224,8 @@ export interface Task {
   deadline?: string | null;
   estimate_minutes?: number | null;
   reminders?: Offsets;
+  /** The goal it counts toward (set with taskSetGoal). */
+  goal_id?: string | null;
 }
 
 export type DueFilter = "any" | "overdue" | "today" | "week" | "dated" | "undated";
@@ -366,6 +406,21 @@ export const api = {
   habitUpdate: (id: string, input: HabitInput) => invoke<Habit>("habit_update", { id, input }),
   habitDelete: (id: string) => invoke<void>("habit_delete", { id }),
   habitRestore: (id: string) => invoke<void>("habit_restore", { id }),
+  goalStatuses: (includeDone: boolean) => invoke<GoalStatus[]>("goal_statuses", { includeDone }),
+  goalStatus: (id: string) => invoke<GoalStatus>("goal_status", { id }),
+  goalsAll: () => invoke<Goal[]>("goals_all"),
+  goalCreate: (input: GoalInput) => invoke<Goal>("goal_create", { input }),
+  goalUpdate: (id: string, input: GoalInput) => invoke<Goal>("goal_update", { id, input }),
+  goalSetDone: (id: string, done: boolean) => invoke<Goal>("goal_set_done", { id, done }),
+  goalDelete: (id: string) => invoke<void>("goal_delete", { id }),
+  goalRestore: (id: string) => invoke<void>("goal_restore", { id }),
+  milestoneAdd: (goalId: string, title: string, due: string | null) => invoke<Milestone>("milestone_add", { goalId, title, due }),
+  milestoneUpdate: (id: string, title: string, due: string | null) => invoke<Milestone>("milestone_update", { id, title, due }),
+  milestoneSetDone: (id: string, done: boolean) => invoke<Milestone>("milestone_set_done", { id, done }),
+  milestoneDelete: (id: string) => invoke<void>("milestone_delete", { id }),
+  milestoneRestore: (id: string) => invoke<void>("milestone_restore", { id }),
+  taskSetGoal: (taskId: string, goalId: string | null) => invoke<void>("task_set_goal", { taskId, goalId }),
+  habitSetGoal: (habitId: string, goalId: string | null) => invoke<void>("habit_set_goal", { habitId, goalId }),
   timerRunning: () => invoke<TimeEntry | null>("timer_running"),
   timerStart: (input: TimerStart) => invoke<TimeEntry>("timer_start", { input }),
   timerStop: () => invoke<TimeEntry | null>("timer_stop"),

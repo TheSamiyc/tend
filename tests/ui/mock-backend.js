@@ -53,13 +53,21 @@
     profiles: { active: "p1", profiles: [profile("p1", "Home", window.__homeSync ?? "synced"), profile("p2", "Work", "local")] },
     tasks: [{
       id: "t1", list_id: null, parent_id: null, title: "Water plants", notes: "", due: ymd, priority: 0,
-      rrule: null, completed_at: null, tags: [], created_at: "x",
+      rrule: null, completed_at: null, tags: [], created_at: "x", goal_id: window.__noGoals ? null : "g1",
     }, {
       id: "t3", list_id: null, parent_id: null, title: "Answer email", notes: "", due: null, priority: 3,
       rrule: null, completed_at: null, tags: [], created_at: "x",
     }],
     filters: [],
     templates: [],
+    // "Run a 10k" with a milestone done of two and "Water plants" linked.
+    goals: window.__noGoals ? [] : [{
+      goal: { id: "g1", title: "Run a 10k", notes: "For the spring race.", due: "2027-04-01", color: null, completed_at: null, archived: false, created_at: "x" },
+      milestones: [
+        { id: "m1", goal_id: "g1", title: "Run 5k", due: null, done_at: "x" },
+        { id: "m2", goal_id: "g1", title: "Run 8k", due: "2027-03-01", done_at: null },
+      ],
+    }],
     // A morning's work on "Water plants" and a focus session, unless a test
     // sets window.__noTime; window.__running starts a timer (minutes ago).
     time: window.__noTime ? [] : [
@@ -77,6 +85,18 @@
       { key: `event:e1:${ymd}T09:00`, title: "Standup", body: "Starts at 9:00 AM", at: `${ymd}T08:50`, kind: "event", item_id: "e1", item_when: `${ymd}T09:00` },
     ],
   };
+  const goalStatus = (x) => {
+    const tasks = db.tasks.filter((t) => t.goal_id === x.goal.id)
+      .map((t) => ({ id: t.id, title: t.title, due: t.due, done: !!t.completed_at, repeats: !!t.rrule }));
+    const habits = db.habits.filter((y) => y.habit.goal_id === x.goal.id)
+      .map((y) => ({ id: y.habit.id, name: y.habit.name, rate_30: y.rate ?? null, streak: 0 }));
+    const ms = x.milestones.filter((m) => !m.deleted);
+    const parts = ms.length + tasks.filter((t) => !t.repeats).length + habits.length;
+    const done = ms.filter((m) => m.done_at).length + tasks.filter((t) => !t.repeats && t.done).length +
+      habits.reduce((n, y) => n + (y.rate_30 ?? 0), 0);
+    return { goal: x.goal, milestones: ms, tasks, habits, progress: parts ? done / parts : null };
+  };
+  const goalOf = (id) => db.goals.find((x) => x.goal.id === id && !x.deleted);
   if (window.__running) {
     db.time.push({ id: "run", task_id: "t3", note: "", kind: window.__running.kind ?? "track",
       start: iso(new Date(Date.now() - window.__running.minutes * 60000)), end: null, planned: window.__running.planned ?? null });
@@ -126,7 +146,11 @@
     },
     filter_delete: ({ id }) => { db.filters = db.filters.filter((f) => f.id !== id); return null; },
     task_update: ({ id, input }) => ({ id, completed_at: null, created_at: "x", ...input }),
-    task_create: ({ input }) => ({ id: "new", completed_at: null, created_at: "x", notes: "", list_id: null, parent_id: null, rrule: null, ...input }),
+    task_create: ({ input }) => {
+      const t = { id: "new", completed_at: null, created_at: "x", notes: "", list_id: null, parent_id: null, rrule: null, ...input };
+      if (window.__keepCreated) db.tasks.push(t);
+      return t;
+    },
     task_delete: ({ id }) => { db.tasks = db.tasks.filter((t) => t.id !== id); return null; },
     task_restore: () => null,
     // Tests can install fake addons with window.__addons = [{ manifest, granted, code?, css? }].
@@ -210,6 +234,29 @@
       if (value === null) delete x.values[date]; else x.values[date] = x.habit.kind === "check" ? (value > 0 ? 1 : 0) : value;
       return dayOf(x, date);
     },
+    goal_statuses: ({ includeDone }) => db.goals.filter((x) => !x.deleted && !x.goal.archived && (includeDone || !x.goal.completed_at)).map(goalStatus),
+    goals_all: () => db.goals.filter((x) => !x.deleted).map((x) => x.goal),
+    goal_status: ({ id }) => { const x = goalOf(id); if (!x) throw "not found: goal"; return goalStatus(x); },
+    goal_create: ({ input }) => {
+      const goal = { id: `g${db.goals.length + 1}`, ...input, completed_at: null, created_at: "x" };
+      db.goals.push({ goal, milestones: [] });
+      return goal;
+    },
+    goal_update: ({ id, input }) => Object.assign(goalOf(id).goal, input),
+    goal_set_done: ({ id, done }) => Object.assign(goalOf(id).goal, { completed_at: done ? "x" : null }),
+    goal_delete: ({ id }) => { goalOf(id).deleted = true; return null; },
+    goal_restore: ({ id }) => { db.goals.find((x) => x.goal.id === id).deleted = false; return null; },
+    milestone_add: ({ goalId, title, due }) => {
+      const m = { id: `m${Math.random().toString(36).slice(2, 7)}`, goal_id: goalId, title, due, done_at: null };
+      goalOf(goalId).milestones.push(m);
+      return m;
+    },
+    milestone_update: ({ id, title, due }) => Object.assign(db.goals.flatMap((x) => x.milestones).find((m) => m.id === id), { title, due }),
+    milestone_set_done: ({ id, done }) => Object.assign(db.goals.flatMap((x) => x.milestones).find((m) => m.id === id), { done_at: done ? "x" : null }),
+    milestone_delete: ({ id }) => { db.goals.flatMap((x) => x.milestones).find((m) => m.id === id).deleted = true; return null; },
+    milestone_restore: ({ id }) => { db.goals.flatMap((x) => x.milestones).find((m) => m.id === id).deleted = false; return null; },
+    task_set_goal: ({ taskId, goalId }) => { db.tasks.find((t) => t.id === taskId).goal_id = goalId; return null; },
+    habit_set_goal: ({ habitId, goalId }) => { db.habits.find((x) => x.habit.id === habitId).habit.goal_id = goalId; return null; },
     timer_running: () => { const e = runningEntry(); return e ? withSeconds(e) : null; },
     timer_start: ({ input }) => {
       const now = iso(new Date());

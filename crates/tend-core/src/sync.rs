@@ -574,7 +574,7 @@ impl Store {
     pub fn sync_conflicts(&self, limit: usize) -> Result<Vec<SyncConflict>> {
         let mut st = self.conn.prepare(
             "SELECT c.at, c.tbl, c.item, c.field, c.kept, c.lost, \
-                    COALESCE(t.title, e.title, l.name, h.name, tt.title, '') \
+                    COALESCE(t.title, e.title, l.name, h.name, tt.title, g.title, '') \
              FROM sync_conflicts c \
              LEFT JOIN tasks t ON c.tbl = 'tasks' AND t.id = c.item \
              LEFT JOIN events e ON c.tbl = 'events' AND e.id = c.item \
@@ -582,6 +582,8 @@ impl Store {
              LEFT JOIN habits h ON h.id = CASE c.tbl WHEN 'habits' THEN c.item \
                  WHEN 'habit_entries' THEN substr(c.item, 1, instr(c.item, ':') - 1) END \
              LEFT JOIN time_entries te ON c.tbl = 'time_entries' AND te.id = c.item \
+             LEFT JOIN goal_milestones gm ON c.tbl = 'goal_milestones' AND gm.id = c.item \
+             LEFT JOIN goals g ON g.id = CASE c.tbl WHEN 'goals' THEN c.item WHEN 'goal_milestones' THEN gm.goal_id END \
              LEFT JOIN tasks tt ON tt.id = te.task_id \
              ORDER BY c.rowid DESC LIMIT ?1",
         )?;
@@ -593,6 +595,7 @@ impl Store {
                     "habit_entries" => "habit entry".to_string(),
                     "habit_schedules" => "habit schedule".to_string(),
                     "time_entries" => "time entry".to_string(),
+                    "goal_milestones" => "milestone".to_string(),
                     t => t.trim_end_matches('s').to_string(),
                 },
                 item_id: r.get(2)?,
@@ -1036,6 +1039,28 @@ mod tests {
         b.stop_timer().unwrap();
         round(&folder, &key, &a, &b);
         assert!(a.running_timer().unwrap().is_none());
+    }
+
+    #[test]
+    fn goals_and_their_links_sync() {
+        let (_d, folder, key, a, b) = pair();
+        let g = a.create_goal(crate::GoalInput { title: "Run a 10k".into(), ..Default::default() }).unwrap();
+        let m = a.add_milestone(&g.id, "5k", None).unwrap();
+        let t = task(&a, "Buy shoes");
+        a.set_task_goal(&t, Some(&g.id)).unwrap();
+        round(&folder, &key, &a, &b);
+        let st = b.goal_status(&g.id).unwrap();
+        assert_eq!((st.milestones.len(), st.tasks.len()), (1, 1));
+        // One device ticks the milestone while the other renames the task: both stay.
+        b.set_milestone_done(&m.id, true).unwrap();
+        a.update_task(&t, TaskInput { title: "Buy running shoes".into(), ..Default::default() }).unwrap();
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            let st = s.goal_status(&g.id).unwrap();
+            assert!(st.milestones[0].done_at.is_some());
+            assert_eq!(st.tasks[0].title, "Buy running shoes");
+            assert_eq!(st.progress, Some(0.5));
+        }
     }
 
     #[test]

@@ -293,6 +293,56 @@ impl Server {
                     .map_err(s)?;
                 Ok(serde_json::to_value(h).map_err(s)?)
             }
+            "list_goals" => {
+                let (_, st) = self.profile(args)?;
+                let done = args.get("include_done").and_then(Value::as_bool).unwrap_or(false);
+                Ok(serde_json::to_value(st.goal_statuses(done).map_err(s)?).map_err(s)?)
+            }
+            "create_goal" => {
+                let (_, st) = self.profile(args)?;
+                let g = st
+                    .create_goal(tend_core::GoalInput {
+                        title: req(args, "title")?.to_string(),
+                        notes: str_arg(args, "notes").unwrap_or("").to_string(),
+                        due: str_arg(args, "due").map(str::to_string),
+                        ..Default::default()
+                    })
+                    .map_err(s)?;
+                if let Some(list) = args.get("milestones").and_then(Value::as_array) {
+                    for m in list {
+                        let title = m.as_str().ok_or_else(|| format!("bad milestone: {m}"))?;
+                        st.add_milestone(&g.id, title, None).map_err(s)?;
+                    }
+                }
+                Ok(serde_json::to_value(st.goal_status(&g.id).map_err(s)?).map_err(s)?)
+            }
+            "link_to_goal" => {
+                let (_, st) = self.profile(args)?;
+                let goal = match args.get("goal") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let want = v.as_str().ok_or_else(|| format!("bad goal: {v}"))?;
+                        let all = st.goals(true, true).map_err(s)?;
+                        Some(
+                            all.into_iter()
+                                .find(|g| g.id == want || g.title.eq_ignore_ascii_case(want.trim()))
+                                .ok_or_else(|| format!("no goal named {want}"))?
+                                .id,
+                        )
+                    }
+                };
+                match (str_arg(args, "task_id"), str_arg(args, "habit_id")) {
+                    (Some(t), None) => st.set_task_goal(t, goal.as_deref()).map_err(s)?,
+                    (None, Some(h)) => st.set_habit_goal(h, goal.as_deref()).map_err(s)?,
+                    _ => return Err("give task_id or habit_id".into()),
+                }
+                Ok(json!({ "linked": goal }))
+            }
+            "complete_milestone" => {
+                let (_, st) = self.profile(args)?;
+                let done = args.get("done").and_then(Value::as_bool).unwrap_or(true);
+                Ok(serde_json::to_value(st.set_milestone_done(req(args, "id")?, done).map_err(s)?).map_err(s)?)
+            }
             "get_timer" => {
                 let (_, st) = self.profile(args)?;
                 Ok(serde_json::to_value(st.running_timer().map_err(s)?).map_err(s)?)
@@ -758,6 +808,51 @@ pub fn definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "list_goals",
+            "List goals",
+            "Goals with their milestones, linked tasks and habits, and progress (0-1; milestones and one-off tasks count as done or not, habits by their 30-day rate).",
+            json!({ "include_done": { "type": "boolean", "description": "Also goals already reached." } }),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "create_goal",
+            "Create goal",
+            "Add a goal, optionally with milestones.",
+            json!({
+                "title": { "type": "string" },
+                "notes": { "type": "string" },
+                "due": { "type": "string", "description": "Target date, YYYY-MM-DD." },
+                "milestones": { "type": "array", "items": { "type": "string" } },
+            }),
+            &["title"],
+            false,
+            false,
+        ),
+        tool(
+            "link_to_goal",
+            "Link to a goal",
+            "Make a task or habit count toward a goal, or unlink it with goal null.",
+            json!({
+                "task_id": { "type": "string" },
+                "habit_id": { "type": "string" },
+                "goal": { "type": ["string", "null"], "description": "Goal title or id; null unlinks." },
+            }),
+            &["goal"],
+            false,
+            false,
+        ),
+        tool(
+            "complete_milestone",
+            "Complete a milestone",
+            "Tick off a goal's milestone (or untick it with done false).",
+            json!({ "id": { "type": "string" }, "done": { "type": "boolean" } }),
+            &["id"],
+            false,
+            false,
+        ),
+        tool(
             "get_timer",
             "Get the running timer",
             "The timer or focus session running now, or null. Times are UTC.",
@@ -904,7 +999,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 25);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 29);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -945,6 +1040,16 @@ mod tests {
         let list = ok(&srv, "list_habits", json!({}));
         assert_eq!((list[0]["done_today"].clone(), list[0]["streak"].clone()), (json!(true), json!(1)));
         assert_eq!(call(&srv, "log_habit", json!({"habit": "Nope"}))["isError"], true);
+        let g = ok(&srv, "create_goal", json!({"title": "Run a 10k", "due": "2027-04-01", "milestones": ["5k", "8k"]}));
+        assert_eq!(g["milestones"].as_array().unwrap().len(), 2);
+        assert_eq!(ok(&srv, "link_to_goal", json!({"task_id": id, "goal": "run a 10k"}))["linked"], g["goal"]["id"]);
+        assert_eq!(call(&srv, "link_to_goal", json!({"goal": "Run a 10k"}))["isError"], true);
+        assert_eq!(call(&srv, "link_to_goal", json!({"task_id": id, "goal": "Nope"}))["isError"], true);
+        let m = g["milestones"][0]["id"].as_str().unwrap();
+        assert!(ok(&srv, "complete_milestone", json!({"id": m}))["done_at"].is_string());
+        let goals = ok(&srv, "list_goals", json!({}));
+        assert_eq!(goals[0]["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(goals[0]["progress"], json!(1.0 / 3.0));
         assert_eq!(ok(&srv, "get_timer", json!({})), Value::Null);
         let tm = ok(&srv, "start_timer", json!({"task_id": id, "focus_minutes": 25}));
         assert_eq!(
