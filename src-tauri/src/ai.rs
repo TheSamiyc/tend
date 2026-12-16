@@ -1094,6 +1094,8 @@ mod tests {
             save_connection(d.0, &mut c, s, None, d.2).unwrap();
             sync_keys_at(d.0, d.1).unwrap();
         }
+        // A later change than B's share: on a fast machine both could land in the same millisecond.
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let mut ca = load(a);
         remove_connection(a, &mut ca, &or, &da).unwrap();
         sync_keys_at(a, &ja).unwrap();

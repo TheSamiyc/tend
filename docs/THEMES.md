@@ -32,7 +32,22 @@ Your changes are kept in `appearance.json` in tend's data folder:
 
 `base` is a built-in theme (`minimal`, `paper`, `slate`, `contrast`) or one of
 your files (`file:my-theme` for `themes/my-theme.json`). `changes` uses the
-same format as a theme file, without `tend_theme`.
+same format as a theme file, without `tend_theme`. tend also writes `updated`
+(when it last changed), so the newest look wins when it syncs.
+
+A profile can have **a look of its own** (Appearance, "Whose look"). It is kept
+in that profile's layout file (`layouts/<profile id>.json`) as `look`, in the
+same `{ base, changes }` form, and is used instead of `appearance.json` while
+that profile is open.
+
+**Sync.** For every synced profile, tend keeps the look and that profile's
+layouts in its sync folder, encrypted with the profile's sync password like
+your planner data. Layouts merge part by part (the Dashboard, Today, the
+sidebar, the bottom bar and the task details choice, for each kind of device):
+each part keeps the newest change, so arranging the Dashboard on one device and
+the sidebar on another keeps both. A theme file the look uses travels with it;
+if you already have a different theme with that name, the synced one is saved
+as `<name>-synced` instead of replacing yours.
 
 Choosing another theme replaces any **colors** you changed; your other changes
 (text size, spacing, layout and so on) stay. **Clear my changes to this theme**

@@ -110,6 +110,8 @@
     db.time.push({ id: "run", task_id: "t3", note: "", kind: window.__running.kind ?? "track",
       start: iso(new Date(Date.now() - window.__running.minutes * 60000)), end: null, planned: window.__running.planned ?? null });
   }
+  const listeners = {};
+  const layoutKey = () => db.profiles.active === "p1" ? "__mock.layout" : `__mock.layout.${db.profiles.active}`;
   const handlers = {
     profiles: () => db.profiles,
     lists: () => [],
@@ -180,8 +182,12 @@
     appearance_get: () => localStorage.getItem("__mock.appearance") ?? window.__appearance ?? "",
     appearance_set: ({ text }) => { JSON.parse(text); localStorage.setItem("__mock.appearance", text); return null; },
     // The open profile's layouts; start with window.__layout (text).
-    layout_get: () => localStorage.getItem("__mock.layout") ?? window.__layout ?? "",
-    layout_set: ({ text }) => { JSON.parse(text); localStorage.setItem("__mock.layout", text); return null; },
+    // Each profile has its own layout file; the first profile's is "__mock.layout".
+    layout_get: () => localStorage.getItem(layoutKey()) ?? (db.profiles.active === "p1" ? window.__layout : window.__layouts?.[db.profiles.active]) ?? "",
+    layout_set: ({ text }) => { JSON.parse(text); localStorage.setItem(layoutKey(), text); return null; },
+    // Events: tend listens through the event plugin; window.__emit(name, payload) sends one.
+    "plugin:event|listen": ({ event, handler }) => { (listeners[event] ??= []).push(handler); return handler; },
+    "plugin:event|unlisten": () => null,
     themes_list: () => JSON.parse(localStorage.getItem("__mock.themes") ?? "null") ?? window.__themes ?? [],
     theme_write: ({ id, text }) => {
       JSON.parse(text);
@@ -432,14 +438,20 @@
     time_entry_restore: ({ id }) => { db.time.find((x) => x.id === id).deleted = false; return null; },
     time_on_task: ({ id }) => db.time.filter((e) => !e.deleted && e.task_id === id && e.kind !== "break").map(withSeconds).reduce((n, e) => n + e.seconds, 0),
     // Records how many addon frames were still running when the switch happened.
-    profile_switch: () => { window.__framesAtSwitch = document.querySelectorAll("#addon-host iframe").length; return db.profiles; },
+    profile_switch: ({ id }) => {
+      window.__framesAtSwitch = document.querySelectorAll("#addon-host iframe").length;
+      if (window.__switchProfiles) db.profiles.active = id;
+      return db.profiles;
+    },
   };
   window.__calls = [];
   // Messages that reach the top window from frames nested inside an addon.
   addEventListener("message", (e) => { if (e.data && e.data.nested) window.__calls.push({ cmd: "NESTED", args: e.data }); });
   let nextId = 1;
+  const callbacks = {};
+  window.__emit = (event, payload) => { for (const id of listeners[event] ?? []) callbacks[id]?.({ event, id: 0, payload }); };
   window.__TAURI_INTERNALS__ = {
-    transformCallback: () => nextId++,
+    transformCallback: (cb) => { const id = nextId++; callbacks[id] = cb; return id; },
     unregisterCallback: () => {},
     convertFileSrc: (p) => p,
     invoke: async (cmd, args) => {

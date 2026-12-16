@@ -52,7 +52,7 @@ is merged.
   hide, add; contextual styling per kind of element; Undo, Reset, Done; keyboard
   and touch editing; Today as blocks; task details as panel or popup;
   navigation reorder, hide, rename; phone bottom bar.
-- [ ] **5. Profiles, devices and sync.** Optional per-profile look; desktop and
+- [x] **5. Profiles, devices and sync.** Optional per-profile look; desktop and
   phone layouts; syncing the look and layouts without overwriting changes made
   on two devices.
 - [ ] **6. Level 3 hooks.** Theme-defined layouts, addon widgets and interface

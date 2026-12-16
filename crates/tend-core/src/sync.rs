@@ -233,7 +233,7 @@ fn device_file(folder: &Path, device_id: &str) -> PathBuf {
 }
 
 /// Kinds of side files (see `read_side_files`).
-pub const SIDE_KINDS: &[&str] = &["keys"];
+pub const SIDE_KINDS: &[&str] = &["keys", "layouts", "look"];
 
 /// Delete this device's snapshot and side files from the folder (used when
 /// a profile stops syncing).

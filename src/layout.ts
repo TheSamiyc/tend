@@ -38,7 +38,16 @@ export interface DeviceLayout {
   details?: DetailsMode;
 }
 
-export interface LayoutDoc { tend_layout: 1; desktop?: DeviceLayout; phone?: DeviceLayout; [key: string]: unknown }
+export interface LayoutDoc {
+  tend_layout: 1;
+  desktop?: DeviceLayout;
+  phone?: DeviceLayout;
+  /** The profile's own look, if it has one (`{ base, changes }`, like appearance.json). */
+  look?: unknown;
+  /** When each part last changed ("desktop.dashboard", "look"), so sync keeps the newest of each. */
+  stamps?: Record<string, string>;
+  [key: string]: unknown;
+}
 
 const LAYOUT_VERSION = 1;
 export const MAX_WIDGETS = 40;
@@ -73,8 +82,45 @@ export function deviceLayout(): DeviceLayout {
 
 /** Change this device's layouts and save them. */
 export async function changeLayout(fn: (d: DeviceLayout) => DeviceLayout) {
-  doc = { ...doc, [device]: fn({ ...deviceLayout() }) };
+  await save({ ...doc, [device]: fn({ ...deviceLayout() }) });
+}
+
+/** The profile's own look, or null for the app's. */
+export function profileLook(): unknown {
+  return doc.look ?? null;
+}
+
+export async function setProfileLook(look: unknown) {
+  const next = { ...doc };
+  if (look) next.look = look; else delete next.look;
+  await save(next);
+}
+
+/** The other kind of device's layout, if it has one (to copy to this one). */
+export function otherDeviceLayout(): DeviceLayout | null {
+  const d = doc[device === "phone" ? "desktop" : "phone"];
+  return d && typeof d === "object" && Object.keys(d).length ? d : null;
+}
+
+/** Save `next`, stamping each part that changed with the time. */
+async function save(next: LayoutDoc) {
+  next.stamps = stampChanges(doc, next);
+  doc = next;
   await attempt(() => api.layoutSet(JSON.stringify(doc, null, 2)));
+}
+
+export function stampChanges(before: LayoutDoc, after: LayoutDoc, now = new Date().toISOString()): Record<string, string> {
+  const stamps = { ...(before.stamps ?? {}), ...(after.stamps ?? {}) };
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  for (const dev of ["desktop", "phone"] as const) {
+    const a = (before[dev] ?? {}) as Record<string, unknown>;
+    const b = (after[dev] ?? {}) as Record<string, unknown>;
+    for (const part of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (/^[a-z]{1,24}$/.test(part) && !same(a[part], b[part])) stamps[`${dev}.${part}`] = now;
+    }
+  }
+  if (!same(before.look, after.look)) stamps.look = now;
+  return stamps;
 }
 
 /** The whole file as text, for Undo. */
@@ -83,8 +129,10 @@ export function layoutSnapshot(): string {
 }
 
 export async function restoreLayout(snapshot: string) {
-  doc = JSON.parse(snapshot);
-  await attempt(() => api.layoutSet(JSON.stringify(doc, null, 2)));
+  const back: LayoutDoc = JSON.parse(snapshot);
+  // Going back is a change too: it must win over the undone state on other devices.
+  back.stamps = { ...doc.stamps };
+  await save(back);
   for (const fn of listeners) fn();
 }
 

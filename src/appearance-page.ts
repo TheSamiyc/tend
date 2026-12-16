@@ -6,12 +6,12 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import {
   addThemeFile, appearanceLoadProblem, canUndo, chooseTheme, currentAppearance, currentLook, endGesture,
-  installedThemes, onAppearanceChange, removeThemeFile, resetAppearance, ThemeEntry, undoAppearance, updateAppearance,
+  hasOwnLook, installedThemes, setOwnLook, onAppearanceChange, removeThemeFile, resetAppearance, ThemeEntry, undoAppearance, updateAppearance,
 } from "./appearance";
 import { addonThemeNames } from "./addons";
 import { attempt, choiceGroup, confirmDialog, dialog, field, h, isPhone, rangeField, toast, uid } from "./dom";
 import { icon } from "./icons";
-import { MAX_BOTTOM, bottomBar, changeLayout, detailsMode, type DetailsMode } from "./layout";
+import { MAX_BOTTOM, bottomBar, changeLayout, detailsMode, device, otherDeviceLayout, type DetailsMode } from "./layout";
 import { setEditing } from "./editmode";
 import { DEFAULT_BOTTOM, refresh, resetLayout, viewChoices } from "./main";
 import {
@@ -47,7 +47,7 @@ function shapeKey(): string {
   const a = currentAppearance();
   const look = currentLook();
   const t = installedThemes();
-  return JSON.stringify([a.base, look.accent === null, look.font.family in FONTS, t.themes.length, t.broken.length,
+  return JSON.stringify([hasOwnLook(), a.base, look.accent === null, look.font.family in FONTS, t.themes.length, t.broken.length,
     document.documentElement.dataset.mode]);
 }
 
@@ -73,6 +73,13 @@ function page(): (Node | null)[] {
       )),
     h("p", { class: "hint" }, "Changes show right away and are kept. Everything here can also be saved as a theme file to share or edit by hand."),
     problem ? h("p", { class: "notice", role: "status" }, problem) : null,
+    section("Whose look", [
+      choiceGroup<"app" | "own">("This profile uses", "whose", [["app", "The same look as tend"], ["own", "A look of its own"]],
+        hasOwnLook() ? "own" : "app", (v) => { attempt(() => setOwnLook(v === "own")); }),
+      h("p", { class: "hint" }, hasOwnLook()
+        ? "Changes on this page only apply to this profile. Switch back to use tend's look again; this profile's own look is then forgotten."
+        : "Changes on this page apply to every profile that doesn't have a look of its own."),
+    ]),
     section("Theme", themeSection(a.base)),
     section("Mode", [
       choiceGroup<Mode>("Light or dark", "mode", [["light", "Light"], ["dark", "Dark"], ["system", "Same as system"]], look.mode,
@@ -99,6 +106,7 @@ function page(): (Node | null)[] {
       h("div", { class: "row" },
         h("button", { class: "ghost", "data-key": "edit-layout", onclick: () => setEditing(true) }, icon("pencil"), "Edit the layout"),
         h("button", { class: "ghost", "data-key": "reset-layout", onclick: () => resetLayout() }, "Reset the layout")),
+      copyLayoutButton(),
     ]),
     section("Start over", [
       h("p", { class: "hint" }, "Resetting only changes how tend looks. Your tasks, profiles and other settings stay as they are."),
@@ -110,6 +118,21 @@ function page(): (Node | null)[] {
         } }, "Reset to default")),
     ]),
   ];
+}
+
+/** Copy the other kind of device's layout (phone or computer) to this one. */
+function copyLayoutButton(): HTMLElement | null {
+  const other = otherDeviceLayout();
+  if (!other) return null;
+  const from = device === "phone" ? "computer" : "phone";
+  return h("div", { class: "row" },
+    h("button", { class: "ghost", "data-key": "copy-layout", onclick: async () => {
+      if (!await confirmDialog(`Use the ${from} layout here?`,
+        `This profile's Dashboard, Today, sidebar and other layout choices on this ${device === "phone" ? "phone" : "computer"} are replaced by the ones from the ${from}.`, "Use it")) return;
+      await changeLayout(() => JSON.parse(JSON.stringify(other)));
+      toast(`Using the ${from} layout.`);
+      await refresh();
+    } }, `Use the ${from} layout here`));
 }
 
 /** Which views the phone's bottom bar shows (this device's layout). */
