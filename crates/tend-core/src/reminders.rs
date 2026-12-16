@@ -290,6 +290,28 @@ impl Store {
             day += Duration::days(1);
         }
 
+        // The end of a focus session or a break, at its planned end.
+        for (e, end) in self.planned_ends()? {
+            if end > since && end <= now {
+                let focus = e.kind == crate::TimeKind::Focus;
+                let what =
+                    e.task_title.clone().filter(|t| !t.is_empty()).map(|t| format!(" on {t}")).unwrap_or_default();
+                out.push(Reminder {
+                    key: format!("focus:{}", e.id),
+                    title: if focus { "Focus session done".into() } else { "Break's over".into() },
+                    body: if focus {
+                        format!("{} minutes{what}. Time for a break.", e.planned.unwrap_or(0))
+                    } else {
+                        "Ready for the next focus session?".into()
+                    },
+                    at: format(end, false),
+                    kind: "focus".into(),
+                    item_id: e.id,
+                    item_when: format(end, false),
+                });
+            }
+        }
+
         // Snoozed reminders, at the time they were put off to. Their key
         // carries that time, so snoozing twice reminds twice.
         let mut st = self.conn.prepare_cached(
@@ -502,6 +524,31 @@ mod tests {
         assert!(got[0].at.ends_with("T20:00"));
         s.log_habit(&h.id, &format(start, true), Some(1.0)).unwrap();
         assert_eq!(s.reminders_between(&cfg, start, start + Duration::days(2)).unwrap().len(), 1, "done today");
+    }
+
+    #[test]
+    fn focus_sessions_say_when_they_end_unless_stopped() {
+        let s = Store::open_in_memory().unwrap();
+        let cfg = ReminderSettings::default();
+        let utc = chrono::Utc::now() - Duration::minutes(10);
+        let t = s.create_task(crate::TaskInput { title: "Essay".into(), ..Default::default() }).unwrap();
+        let start = crate::TimerStart {
+            task_id: Some(t.id),
+            kind: crate::TimeKind::Focus,
+            planned: Some(25),
+            ..Default::default()
+        };
+        let f = s.start_timer_at(start, utc).unwrap();
+        let now = chrono::Local::now().naive_local();
+        let got = s.reminders_between(&cfg, now, now + Duration::minutes(30)).unwrap();
+        let r = got.iter().find(|r| r.kind == "focus").expect("a notice when the session ends");
+        assert_eq!((r.key.as_str(), r.title.as_str()), (format!("focus:{}", f.id).as_str(), "Focus session done"));
+        assert_eq!(r.body, "25 minutes on Essay. Time for a break.");
+        let end = (utc + Duration::minutes(25)).with_timezone(&chrono::Local).naive_local();
+        assert_eq!(r.at, format(end, false));
+        s.stop_timer().unwrap();
+        let got = s.reminders_between(&cfg, now, now + Duration::minutes(30)).unwrap();
+        assert!(got.iter().all(|r| r.kind != "focus"), "stopped early: no notice");
     }
 
     #[test]

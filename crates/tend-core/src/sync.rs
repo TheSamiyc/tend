@@ -574,13 +574,15 @@ impl Store {
     pub fn sync_conflicts(&self, limit: usize) -> Result<Vec<SyncConflict>> {
         let mut st = self.conn.prepare(
             "SELECT c.at, c.tbl, c.item, c.field, c.kept, c.lost, \
-                    COALESCE(t.title, e.title, l.name, h.name, '') \
+                    COALESCE(t.title, e.title, l.name, h.name, tt.title, '') \
              FROM sync_conflicts c \
              LEFT JOIN tasks t ON c.tbl = 'tasks' AND t.id = c.item \
              LEFT JOIN events e ON c.tbl = 'events' AND e.id = c.item \
              LEFT JOIN lists l ON c.tbl = 'lists' AND l.id = c.item \
              LEFT JOIN habits h ON h.id = CASE c.tbl WHEN 'habits' THEN c.item \
                  WHEN 'habit_entries' THEN substr(c.item, 1, instr(c.item, ':') - 1) END \
+             LEFT JOIN time_entries te ON c.tbl = 'time_entries' AND te.id = c.item \
+             LEFT JOIN tasks tt ON tt.id = te.task_id \
              ORDER BY c.rowid DESC LIMIT ?1",
         )?;
         let rows = st.query_map([limit as i64], |r| {
@@ -590,6 +592,7 @@ impl Store {
                 kind: match tbl.as_str() {
                     "habit_entries" => "habit entry".to_string(),
                     "habit_schedules" => "habit schedule".to_string(),
+                    "time_entries" => "time entry".to_string(),
                     t => t.trim_end_matches('s').to_string(),
                 },
                 item_id: r.get(2)?,
@@ -691,7 +694,7 @@ impl Store {
                     params![s.device_id, s.device_name, s.written_at, now, s.format, fp],
                 )?;
             }
-            if self.repair_subtasks()? > 0 {
+            if self.repair_subtasks()? + self.repair_timers()? > 0 {
                 self.refresh_shadow(&mut shadow, device_id)?;
             }
             self.conn.execute(
@@ -1003,6 +1006,36 @@ mod tests {
         assert_eq!(a.habit(&h.id).unwrap().rrule, b.habit(&h.id).unwrap().rrule);
         let n: i64 = a.conn.query_row("SELECT COUNT(*) FROM habit_schedules", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn timers_sync_and_only_one_keeps_running() {
+        let (_d, folder, key, a, b) = pair();
+        let t = task(&a, "Report");
+        round(&folder, &key, &a, &b);
+        let now = chrono::Utc::now();
+        let on = |id: &str| crate::TimerStart { task_id: Some(id.into()), ..Default::default() };
+        // Started on both devices before they synced: the later one wins.
+        a.start_timer_at(on(&t), now - chrono::Duration::minutes(30)).unwrap();
+        let later = b.start_timer_at(crate::TimerStart::default(), now - chrono::Duration::minutes(10)).unwrap();
+        round(&folder, &key, &a, &b);
+        round(&folder, &key, &a, &b);
+        for s in [&a, &b] {
+            assert_eq!(s.running_timer().unwrap().unwrap().id, later.id);
+            let all = s.time_entries_between("2000-01-01", "2100-01-01");
+            assert!(all.is_err(), "too long a range is refused");
+            let day = crate::time::today();
+            let from = crate::time::format((day - chrono::Duration::days(1)).and_hms_opt(0, 0, 0).unwrap(), true);
+            let to = crate::time::format((day + chrono::Duration::days(1)).and_hms_opt(0, 0, 0).unwrap(), true);
+            let all = s.time_entries_between(&from, &to).unwrap();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0].seconds, 20 * 60, "stopped where the other began");
+            assert_eq!(all[0].task_title.as_deref(), Some("Report"));
+        }
+        // Stopping on one device stops it on the other.
+        b.stop_timer().unwrap();
+        round(&folder, &key, &a, &b);
+        assert!(a.running_timer().unwrap().is_none());
     }
 
     #[test]

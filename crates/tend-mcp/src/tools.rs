@@ -293,6 +293,63 @@ impl Server {
                     .map_err(s)?;
                 Ok(serde_json::to_value(h).map_err(s)?)
             }
+            "get_timer" => {
+                let (_, st) = self.profile(args)?;
+                Ok(serde_json::to_value(st.running_timer().map_err(s)?).map_err(s)?)
+            }
+            "start_timer" => {
+                let (_, st) = self.profile(args)?;
+                let focus = match args.get("focus_minutes") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_u64().filter(|m| *m <= u32::MAX as u64).ok_or_else(|| format!("bad focus_minutes: {v}"))?
+                            as u32,
+                    ),
+                };
+                let e = st
+                    .start_timer(tend_core::TimerStart {
+                        task_id: str_arg(args, "task_id").map(str::to_string),
+                        note: str_arg(args, "note").unwrap_or("").to_string(),
+                        kind: if focus.is_some() { tend_core::TimeKind::Focus } else { tend_core::TimeKind::Track },
+                        planned: focus,
+                    })
+                    .map_err(s)?;
+                Ok(serde_json::to_value(e).map_err(s)?)
+            }
+            "stop_timer" => {
+                let (_, st) = self.profile(args)?;
+                Ok(serde_json::to_value(st.stop_timer().map_err(s)?).map_err(s)?)
+            }
+            "list_time_entries" => {
+                let (_, st) = self.profile(args)?;
+                let from = str_arg(args, "from")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+                let to = match str_arg(args, "to") {
+                    Some(t) => t.to_string(),
+                    None => {
+                        let d = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
+                            .map_err(|_| format!("bad date: {from}"))?;
+                        (d + chrono::Duration::days(1)).format("%Y-%m-%d").to_string()
+                    }
+                };
+                let entries = st.time_entries_between(&from, &to).map_err(s)?;
+                let worked: i64 =
+                    entries.iter().filter(|e| e.kind != tend_core::TimeKind::Break).map(|e| e.seconds).sum();
+                Ok(json!({ "entries": entries, "total_minutes": worked / 60 }))
+            }
+            "log_time" => {
+                let (_, st) = self.profile(args)?;
+                let e = st
+                    .add_time_entry(tend_core::TimeEntryInput {
+                        task_id: str_arg(args, "task_id").map(str::to_string),
+                        note: str_arg(args, "note").unwrap_or("").to_string(),
+                        start: req(args, "start")?.to_string(),
+                        end: req(args, "end")?.to_string(),
+                    })
+                    .map_err(s)?;
+                Ok(serde_json::to_value(e).map_err(s)?)
+            }
             "list_templates" => {
                 let (_, st) = self.profile(args)?;
                 Ok(json!(st
@@ -701,6 +758,63 @@ pub fn definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "get_timer",
+            "Get the running timer",
+            "The timer or focus session running now, or null. Times are UTC.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "start_timer",
+            "Start a timer",
+            "Start tracking time, optionally on a task, or a focus session of some minutes. Stops the timer running, if any.",
+            json!({
+                "task_id": { "type": "string", "description": "The task the time is spent on." },
+                "note": { "type": "string" },
+                "focus_minutes": { "type": "integer", "description": "Make it a focus session that ends by itself after this many minutes (1-240)." },
+            }),
+            &[],
+            false,
+            false,
+        ),
+        tool(
+            "stop_timer",
+            "Stop the timer",
+            "Stop the running timer. Returns the finished entry, or null if none was running.",
+            json!({}),
+            &[],
+            false,
+            false,
+        ),
+        tool(
+            "list_time_entries",
+            "List time spent",
+            "Time entries overlapping local days from (inclusive) to (exclusive), with total minutes (breaks left out). Times are UTC.",
+            json!({
+                "from": { "type": "string", "description": "YYYY-MM-DD. Defaults to today." },
+                "to": { "type": "string", "description": "YYYY-MM-DD, not included. Defaults to the day after from." },
+            }),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "log_time",
+            "Log time spent",
+            "Record time already spent, e.g. a meeting that wasn't timed.",
+            json!({
+                "task_id": { "type": "string" },
+                "note": { "type": "string" },
+                "start": { "type": "string", "description": "Local YYYY-MM-DDTHH:MM, or a UTC time ending in Z." },
+                "end": { "type": "string", "description": "Same form as start; at most 24 hours later and not in the future." },
+            }),
+            &["start", "end"],
+            false,
+            false,
+        ),
+        tool(
             "list_templates",
             "List task templates",
             "List the task templates saved in a profile (a task with subtasks to add again and again).",
@@ -790,7 +904,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 20);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 25);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -831,6 +945,25 @@ mod tests {
         let list = ok(&srv, "list_habits", json!({}));
         assert_eq!((list[0]["done_today"].clone(), list[0]["streak"].clone()), (json!(true), json!(1)));
         assert_eq!(call(&srv, "log_habit", json!({"habit": "Nope"}))["isError"], true);
+        assert_eq!(ok(&srv, "get_timer", json!({})), Value::Null);
+        let tm = ok(&srv, "start_timer", json!({"task_id": id, "focus_minutes": 25}));
+        assert_eq!(
+            (tm["kind"].clone(), tm["planned"].clone(), tm["task_title"].clone()),
+            (json!("focus"), json!(25), json!("Buy milk"))
+        );
+        assert_eq!(ok(&srv, "get_timer", json!({}))["id"], tm["id"]);
+        assert_eq!(call(&srv, "start_timer", json!({"focus_minutes": 0}))["isError"], true);
+        assert_eq!(ok(&srv, "stop_timer", json!({}))["id"], tm["id"]);
+        assert_eq!(ok(&srv, "stop_timer", json!({})), Value::Null);
+        let logged =
+            ok(&srv, "log_time", json!({"note": "call", "start": "2026-01-05T09:00", "end": "2026-01-05T09:40"}));
+        assert_eq!(logged["seconds"], 2400);
+        assert_eq!(
+            call(&srv, "log_time", json!({"start": "2026-01-05T10:00", "end": "2026-01-05T09:00"}))["isError"],
+            true
+        );
+        let day = ok(&srv, "list_time_entries", json!({"from": "2026-01-05"}));
+        assert_eq!((day["entries"].as_array().unwrap().len(), day["total_minutes"].clone()), (1, json!(40)));
         assert_eq!(call(&srv, "use_template", json!({"template": "Packing"}))["isError"], true);
         assert_eq!(ok(&srv, "search", json!({"query": "errands"}))["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);

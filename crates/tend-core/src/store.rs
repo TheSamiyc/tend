@@ -234,6 +234,25 @@ CREATE TABLE habit_entries (
 );
 CREATE INDEX habit_entries_habit ON habit_entries(habit_id, date);
 "#,
+    r#"
+-- Time spent: timers, typed-in entries, focus sessions and their breaks.
+-- start and end are UTC instants (YYYY-MM-DDTHH:MM:SSZ); end is NULL while
+-- running. planned: minutes, for focus sessions and breaks.
+CREATE TABLE time_entries (
+    id TEXT PRIMARY KEY,
+    task_id TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'track',
+    start TEXT NOT NULL,
+    "end" TEXT,
+    planned INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX time_entries_start ON time_entries(start);
+CREATE INDEX time_entries_task ON time_entries(task_id);
+"#,
 ];
 
 impl Store {
