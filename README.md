@@ -12,7 +12,8 @@ A lightweight, local-first, open-source planner for Windows and Android.
 - **Notes** in Markdown with checklists and links, pinned or about a goal, found by search; if two devices change a note at once, both versions are kept
 - **Time tracking and focus**: start a timer from any task, type in time spent, see the week's log; focus sessions with breaks (25/5 by default, your own lengths) and a notification when each one ends, on Android too
 - **Insights**: tasks done, time tracked, focus sessions and habits kept over a week, a month, 12 weeks or a year, next to the period before; plain counts, no scores, and you choose which charts show
-- **Profiles** for different parts of your life. Each profile is either *local only* (never leaves the device) or *synced* (encrypted, through a folder you choose such as Google Drive or Syncthing)
+- **Profiles** for different parts of your life. Each profile is either *local only* (never leaves the device, unless you turn on Claude for it) or *synced* (encrypted, through a folder you choose such as Google Drive or Syncthing)
+- **Claude in tend**: chat with Claude about your plans and let it add or change tasks, events, habits, goals and notes. It uses your own Claude API key (kept in Windows Credential Manager or the Android Keystore), sees only the profiles you turn it on for, and shows you every change to allow or decline first
 - **Claude via MCP**, so Claude Desktop can read and edit your tasks and events. You choose which profiles Claude can see
 - **Addons** that add features, change themes or connect other apps, with permissions you approve per profile
 

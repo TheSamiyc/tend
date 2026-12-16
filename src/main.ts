@@ -12,6 +12,7 @@ import { renderGoal, renderGoals } from "./goals";
 import { renderNote, renderNotes } from "./notes";
 import { loadRunning, renderTime, timerBar } from "./timer";
 import { renderInsights } from "./insights";
+import { claudeSetupDialog, renderClaude } from "./claude";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { applyAccent, DEFAULT_COLOR } from "./theme";
@@ -19,7 +20,7 @@ import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDi
 
 export type View =
   | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "time" }
-  | { kind: "goals" } | { kind: "goal"; id: string } | { kind: "notes" } | { kind: "note"; id: string } | { kind: "insights" }
+  | { kind: "goals" } | { kind: "goal"; id: string } | { kind: "notes" } | { kind: "note"; id: string } | { kind: "insights" } | { kind: "claude" }
   | { kind: "addon"; id: string };
 
 const state: {
@@ -109,17 +110,22 @@ export function profileId(): string {
   return state.profiles?.active ?? "";
 }
 
+/** The open profile. */
+export function currentProfile(): Profile | undefined {
+  return activeProfile();
+}
+
 function activeProfile(): Profile | undefined {
   return state.profiles?.profiles.find((p) => p.id === state.profiles?.active);
 }
 
 function claudeSection(snippet: string): Node[] {
   return [
-    h("h3", {}, "Claude"),
+    h("h3", {}, "Claude Desktop"),
     h("p", { class: "hint" },
       "Let Claude Desktop read and edit your tasks and calendar. In Claude Desktop, open Settings → Developer → Edit Config, " +
       "paste this into the file (merge it with anything already there), save, and restart Claude Desktop. " +
-      "Claude only sees profiles with \"Let Claude see this profile\" turned on."),
+      "Claude Desktop only sees profiles with \"Let Claude Desktop see this profile\" turned on."),
     h("pre", { class: "snippet" }, snippet),
     h("button", { type: "button", class: "ghost", onclick: async () => {
       await navigator.clipboard.writeText(snippet);
@@ -151,6 +157,9 @@ async function settingsDialog() {
     h("p", { class: "hint" }, "Add features, themes and connections to other apps. Each profile chooses its own addons."),
     h("button", { type: "button", class: "ghost", onclick: () => manageAddons() }, "Manage addons…"),
     ...updates,
+    h("h3", {}, "Claude in tend"),
+    h("p", { class: "hint" }, "Chat with Claude inside tend using your own Claude API key. Changes it wants to make are shown to you first."),
+    h("button", { type: "button", class: "ghost", onclick: () => claudeSetupDialog() }, "Set up Claude in tend…"),
     ...(snippet ? claudeSection(snippet) : []),
   ].filter(Boolean) as Node[]);
   if (!data) return;
@@ -216,6 +225,7 @@ async function profileDialog(existing?: Profile) {
   const name = h("input", { name: "name", required: true, value: existing?.name ?? "", placeholder: "e.g. Work" });
   const color = h("input", { name: "color", type: "color", value: existing?.color ?? DEFAULT_COLOR });
   const claude = h("input", { type: "checkbox", name: "claude", checked: existing?.claude_access ?? false });
+  const inApp = h("input", { type: "checkbox", name: "in_app_claude", checked: existing?.in_app_claude ?? false });
   const notify = h("input", { type: "checkbox", name: "notify", checked: existing?.notify ?? true });
   const times = reminderTimesSection(existing);
   let deleted = false;
@@ -236,8 +246,9 @@ async function profileDialog(existing?: Profile) {
     existing ? syncSection(existing) : h("p", { class: "hint" }, "New profiles start local only: their data never leaves this device. You can turn on sync later in the profile's settings."),
     h("label", { class: "check" }, notify, h("span", {}, "Show reminders from this profile")),
     ...times.nodes,
-    h("label", { class: "check" }, claude, h("span", {}, "Let Claude see this profile")),
-  ], existing ? "Save" : "Create", del);
+    h("label", { class: "check" }, inApp, h("span", {}, "Let Claude in tend see this profile")),
+    isPhone ? null : h("label", { class: "check" }, claude, h("span", {}, "Let Claude Desktop see this profile")),
+  ].filter(Boolean) as Node[], existing ? "Save" : "Create", del);
   if (deleted && existing) {
     stopAddons();
     await attempt(() => api.profileDelete(existing.id));
@@ -249,7 +260,8 @@ async function profileDialog(existing?: Profile) {
       ...existing,
       name: String(data.get("name")),
       color: String(data.get("color")),
-      claude_access: data.get("claude") === "on",
+      claude_access: isPhone ? existing.claude_access : data.get("claude") === "on",
+      in_app_claude: data.get("in_app_claude") === "on",
       notify: data.get("notify") === "on",
       reminders: times.read(data),
     }));
@@ -260,6 +272,7 @@ async function profileDialog(existing?: Profile) {
       ...p,
       color: String(data.get("color")),
       claude_access: data.get("claude") === "on",
+      in_app_claude: data.get("in_app_claude") === "on",
       notify: data.get("notify") === "on",
       reminders: times.read(data),
     });
@@ -328,6 +341,7 @@ function sidebar(): HTMLElement {
       nav("Notes", v.kind === "notes" || v.kind === "note", () => go({ kind: "notes" })),
       nav("Time", v.kind === "time", () => go({ kind: "time" })),
       nav("Insights", v.kind === "insights", () => go({ kind: "insights" })),
+      nav("Claude", v.kind === "claude", () => go({ kind: "claude" })),
       nav("Reminders", false, () => {
         // On a phone, the menu closes behind it.
         state.navOpen = false;
@@ -391,6 +405,7 @@ async function render() {
   else if (v.kind === "habits") await renderHabits(main);
   else if (v.kind === "time") await renderTime(main);
   else if (v.kind === "insights") await renderInsights(main);
+  else if (v.kind === "claude") await renderClaude(main);
   else if (v.kind === "goals") await renderGoals(main);
   else if (v.kind === "goal") await renderGoal(main, v.id);
   else if (v.kind === "notes") await renderNotes(main);

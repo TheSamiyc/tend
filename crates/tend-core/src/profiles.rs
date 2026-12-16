@@ -31,6 +31,10 @@ pub struct Profile {
     /// Whether Claude (through MCP) may see this profile.
     #[serde(default = "default_true")]
     pub claude_access: bool,
+    /// Whether Claude inside tend (with the person's own API key) may see
+    /// this profile. Off until the person turns it on, for every profile.
+    #[serde(default)]
+    pub in_app_claude: bool,
     /// Whether this profile's reminders show as notifications.
     #[serde(default = "default_true")]
     pub notify: bool,
@@ -236,6 +240,7 @@ impl ProfileManager {
             // every other one, including profiles joined from another device,
             // stays private until the person turns it on.
             claude_access: self.registry.profiles.is_empty(),
+            in_app_claude: false,
             notify: true,
             sync_id: None,
             last_synced: None,
@@ -746,6 +751,7 @@ mod tests {
         let mut mgr = ProfileManager::open(dir.path()).unwrap();
         assert!(mgr.active().unwrap().claude_access);
         assert!(!mgr.create("Work", SyncMode::Synced).unwrap().claude_access);
+        assert!(!mgr.active().unwrap().in_app_claude, "in-app Claude is off until turned on");
     }
 
     #[test]

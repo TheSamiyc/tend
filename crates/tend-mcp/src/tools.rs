@@ -5,6 +5,9 @@ use tend_core::{EventInput, Profile, ProfileManager, Store, Task, TaskFilter, Ta
 
 pub struct Server {
     dir: PathBuf,
+    /// Serving Claude inside tend: profiles are visible by their own switch
+    /// (`in_app_claude`) instead of the one for Claude Desktop.
+    in_app: bool,
 }
 
 type R<T> = Result<T, String>;
@@ -102,7 +105,21 @@ fn priority_arg(args: &Value) -> R<Option<u8>> {
 
 impl Server {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dir, in_app: false }
+    }
+
+    /// For Claude inside the app: sees only profiles with "Let Claude in tend
+    /// see this profile" turned on.
+    pub fn in_app(dir: PathBuf) -> Self {
+        Self { dir, in_app: true }
+    }
+
+    fn visible(&self, p: &Profile) -> bool {
+        if self.in_app {
+            p.in_app_claude
+        } else {
+            p.claude_access
+        }
     }
 
     fn manager(&self) -> R<ProfileManager> {
@@ -114,9 +131,13 @@ impl Server {
     /// the app. Profiles hidden from Claude are treated as not existing.
     fn profile(&self, args: &Value) -> R<(Profile, Store)> {
         let mgr = self.manager()?;
-        let visible: Vec<&Profile> = mgr.list().iter().filter(|p| p.claude_access).collect();
+        let visible: Vec<&Profile> = mgr.list().iter().filter(|p| self.visible(p)).collect();
         if visible.is_empty() {
-            return Err("No profiles are shared with Claude. In tend, open a profile's settings and turn on \"Let Claude see this profile\".".into());
+            return Err(if self.in_app {
+                "No profiles are shared with Claude in tend. Turn it on for a profile in Settings → Claude.".into()
+            } else {
+                "No profiles are shared with Claude. In tend, open a profile's settings and turn on \"Let Claude see this profile\".".into()
+            });
         }
         let names = || visible.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
         let p = match str_arg(args, "profile") {
@@ -127,7 +148,7 @@ impl Server {
             }
             None => {
                 let active = mgr.active().map_err(s)?;
-                if active.claude_access {
+                if self.visible(active) {
                     visible.iter().find(|p| p.id == active.id).copied().unwrap()
                 } else if visible.len() == 1 {
                     visible[0]
@@ -164,7 +185,7 @@ impl Server {
                 Ok(json!(mgr
                     .list()
                     .iter()
-                    .filter(|p| p.claude_access)
+                    .filter(|p| self.visible(p))
                     .map(|p| profile_json(p, &active))
                     .collect::<Vec<_>>()))
             }
