@@ -109,7 +109,7 @@ test("Deleting a profile asks first, then deletes", async () => {
 
 test("Deleting a task can be undone", async () => {
   const { page } = await open();
-  await page.getByRole("button", { name: "Water plants" }).click();
+  await page.locator(".task-body", { hasText: "Water plants" }).click();
   await page.getByRole("button", { name: "Delete" }).click();
   await page.getByText('Deleted "Water plants".').waitFor();
   assert((await calls(page, "task_delete"))[0]?.args.id === "t1", "task_delete t1");
@@ -368,7 +368,7 @@ test("Several tasks can be chosen and changed at once", async () => {
   await page.getByRole("button", { name: "Choose…" }).click();
   await page.getByText("0 tasks chosen").waitFor();
   assert(!(await page.getByLabel("Add a task").isVisible()), "no quick-add while choosing");
-  await page.getByRole("button", { name: "Water plants" }).click();
+  await page.locator(".task-body", { hasText: "Water plants" }).click();
   await page.getByLabel("Select Answer email").check();
   await page.getByText("2 tasks chosen").waitFor();
   await page.getByRole("button", { name: "Change…" }).click();
@@ -398,7 +398,7 @@ test("A task can be saved as a template and added again", async () => {
   await page.getByRole("button", { name: "Templates" }).click();
   await page.getByText("No templates yet.", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Close" }).click();
-  await page.getByRole("button", { name: "Water plants" }).click();
+  await page.locator(".task-body", { hasText: "Water plants" }).click();
   await page.getByRole("button", { name: "Make template" }).click();
   await page.getByRole("heading", { name: "Make a template" }).waitFor();
   await page.getByLabel("Template name").fill("Plants");
@@ -725,6 +725,129 @@ test("With no habits the view says how to start", async () => {
   await page.getByText("No habits yet").waitFor();
 });
 
+async function openWith(init, pageOptions = {}) {
+  const page = await browser.newPage(pageOptions);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(init);
+  await page.addInitScript(mock);
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  return { page, errors };
+}
+
+test("A timer starts from a task and shows above every view", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Start timer on Water plants" }).click();
+  const bar = page.getByRole("region", { name: "Running timer" });
+  await bar.getByText("Water plants").waitFor();
+  const [c] = await calls(page, "timer_start");
+  assert(c.args.input.task_id === "t1" && c.args.input.kind === "track" && c.args.input.planned === null, JSON.stringify(c.args));
+  // Its clock counts up.
+  const first = await bar.locator(".timer-time").innerText();
+  await page.waitForFunction((f) => document.querySelector(".timer-time")?.textContent !== f, first, { timeout: 3000 });
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await bar.getByText("Water plants").waitFor();
+  await page.locator(".sidebar").getByRole("button", { name: "Today" }).click();
+  await page.getByRole("button", { name: "Stop timer on Water plants" }).click();
+  await page.getByText(/Stopped: Water plants/).waitFor();
+  await bar.waitFor({ state: "detached" });
+  assert((await calls(page, "timer_stop")).length === 1, "stopped");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A focus session counts down and offers a break when it ends", async () => {
+  // Started 57 seconds ago, one minute long: it ends in about 3 seconds.
+  const { page, errors } = await openWith(() => { window.__running = { kind: "focus", planned: 1, minutes: 0.95 }; });
+  const bar = page.getByRole("region", { name: "Running timer" });
+  await bar.getByText("Focus").waitFor();
+  assert(/^0:0\d$/.test(await bar.locator(".timer-time").innerText()), "counts down from under a minute");
+  await page.getByText("Focus session done. Time for a break.").waitFor({ timeout: 8000 });
+  await bar.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Start break" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "timer_start"));
+  const [c] = await calls(page, "timer_start");
+  // Two full sessions today (one from earlier) of four: a short break.
+  assert(c.args.input.kind === "break" && c.args.input.planned === 5, JSON.stringify(c.args));
+  await bar.getByRole("button", { name: "Skip break" }).waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("The Time view shows the week, and entries can be added, changed and deleted", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Time", exact: true }).click();
+  await page.getByRole("heading", { name: "Time", exact: true }).waitFor();
+  const log = page.getByRole("region", { name: "Time this week" });
+  const water = log.locator(".time-entry", { hasText: "Water plants" });
+  assert((await water.locator(".time-entry-len").innerText()) === "45m", await water.innerText());
+  await log.locator(".time-entry", { hasText: "Planning" }).getByText(/Focus/).waitFor();
+  // Breaks aside, today has 45m + 25m.
+  await page.getByText(/Today: 1h 10m tracked · 1 focus session$/).waitFor();
+  await log.getByRole("heading", { name: /1h 10m$/ }).first().waitFor();
+
+  await page.getByRole("button", { name: "Add time…" }).click();
+  const d = page.locator("dialog[open]");
+  await d.getByLabel("Task").selectOption({ label: "Answer email" });
+  await d.getByLabel("Note").fill("inbox zero");
+  await d.getByLabel("Start").fill(`${new Date().toISOString().slice(0, 10)}T00:00`);
+  await d.getByRole("button", { name: "Add" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "time_entry_add"));
+  const [add] = await calls(page, "time_entry_add");
+  assert(add.args.input.task_id === "t3" && add.args.input.note === "inbox zero" && /T00:00$/.test(add.args.input.start), JSON.stringify(add.args));
+  await log.getByText("Answer email").waitFor();
+
+  await water.locator(".time-entry-body").click();
+  await d.getByLabel("Note").fill("and the balcony");
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "time_entry_update"));
+  const [up] = await calls(page, "time_entry_update");
+  assert(up.args.id === "te1" && up.args.input.note === "and the balcony" && up.args.input.end, JSON.stringify(up.args));
+  await water.getByText(/and the balcony/).waitFor();
+
+  await water.locator(".time-entry-body").click();
+  await d.getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Deleted the entry.").waitFor();
+  await water.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Undo" }).click();
+  await water.waitFor();
+  // An earlier week is empty.
+  await page.getByRole("button", { name: "Previous week" }).click();
+  await page.getByText("No time tracked this week.").waitFor();
+  await page.getByRole("button", { name: "This week" }).click();
+  await water.waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Focus lengths are set on the device and used", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Time", exact: true }).click();
+  await page.getByRole("button", { name: "Focus settings…" }).click();
+  const d = page.locator("dialog[open]");
+  await d.getByLabel("Focus (minutes)").fill("50");
+  await d.getByRole("button", { name: "Save" }).click();
+  await page.getByLabel("Task (optional)").selectOption({ label: "Water plants" });
+  await page.getByRole("button", { name: "Focus 50 min" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "timer_start"));
+  const [c] = await calls(page, "timer_start");
+  assert(c.args.input.kind === "focus" && c.args.input.planned === 50 && c.args.input.task_id === "t1", JSON.stringify(c.args));
+  // The view shows the session itself instead of the bar.
+  const card = page.getByRole("region", { name: "Running timer" });
+  await card.locator(".focus-clock").waitFor();
+  assert((await page.locator(".timer-bar").count()) === 0, "no bar in the Time view");
+  assert((await card.locator(".focus-clock").innerText()).startsWith("49:") || (await card.locator(".focus-clock").innerText()).startsWith("50:"), "counts down from 50");
+  await card.getByRole("button", { name: "Break now" }).click();
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "timer_start").length === 2);
+  assert((await calls(page, "timer_start"))[1].args.input.kind === "break", "a break");
+  // Out-of-range lengths aren't taken.
+  await page.getByRole("button", { name: "Focus settings…" }).click();
+  await d.getByLabel("Long break after this many sessions").fill("40");
+  await d.getByRole("button", { name: "Save" }).click();
+  assert(await d.isVisible(), "the form stays open");
+  await d.getByRole("button", { name: "Cancel" }).click();
+  assert(JSON.parse(await page.evaluate(() => localStorage.getItem("tend.focus"))).rounds === 4, "unchanged");
+  assert(errors.length === 0, errors.join("; "));
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
@@ -754,6 +877,18 @@ for (const scheme of ["light", "dark"]) {
     await page.getByLabel("Schedule").selectOption("days");
     await check("new habit", "dialog[open]");
     await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Time", exact: true }).click();
+    await page.locator(".time-entry").first().waitFor();
+    await check("time");
+    await page.getByRole("button", { name: "Start timer" }).click();
+    await page.locator(".focus-clock").waitFor();
+    await check("running timer");
+    await page.getByRole("button", { name: "Add time…" }).click();
+    await check("add time", "dialog[open]");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Calendar" }).click();
+    await page.locator(".timer-bar").waitFor();
+    await check("timer bar");
     await page.getByRole("button", { name: "Profile settings" }).click();
     await page.getByRole("heading", { name: "Profile settings" }).waitFor();
     await check("profile settings", "dialog[open]");
@@ -826,6 +961,17 @@ test("On a phone every control is big enough to tap", async () => {
   await page.getByLabel("Schedule").selectOption("days");
   problems.push(...await small("new habit"));
   await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Time", exact: true }).click();
+  await page.locator(".time-entry").first().waitFor();
+  problems.push(...await small("time"));
+  await page.getByRole("button", { name: "Start timer" }).click();
+  await page.locator(".focus-clock").waitFor();
+  problems.push(...await small("running"));
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Today" }).click();
+  await page.locator(".timer-bar").waitFor();
+  problems.push(...await small("timer bar"));
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: /^Reminders/ }).click();
   await page.locator(".reminder-row").first().waitFor();

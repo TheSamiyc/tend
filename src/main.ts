@@ -8,13 +8,15 @@ import { renderTasks, TaskFilter } from "./tasks";
 import { filterDialog } from "./filters";
 import { renderCalendar } from "./calendar";
 import { renderHabits } from "./habits";
+import { loadRunning, renderTime, timerBar } from "./timer";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { applyAccent, DEFAULT_COLOR } from "./theme";
 import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDialog } from "./reminders";
 
 export type View =
-  | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "addon"; id: string };
+  | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "time" }
+  | { kind: "addon"; id: string };
 
 const state: {
   profiles: ProfilesView | null; lists: List[]; tags: string[]; filters: SavedFilter[]; view: View; navOpen: boolean;
@@ -57,7 +59,7 @@ export async function reloadAddons() {
 /** Reload everything from the active profile and redraw. */
 export async function refresh() {
   const [profiles, lists, tags, filters] = await Promise.all([api.profiles(), api.lists(), api.tags(), api.filters()]);
-  await Promise.all([loadReminderDefaults(), loadRecentReminders()]);
+  await Promise.all([loadReminderDefaults(), loadRecentReminders(), loadRunning()]);
   const switched = profiles.active !== addonsProfile;
   state.profiles = profiles;
   state.lists = lists;
@@ -300,6 +302,7 @@ function sidebar(): HTMLElement {
       nav("All tasks", isTasks("all"), () => go({ kind: "tasks", filter: { kind: "all" } })),
       nav("Calendar", v.kind === "calendar", () => go({ kind: "calendar" })),
       nav("Habits", v.kind === "habits", () => go({ kind: "habits" })),
+      nav("Time", v.kind === "time", () => go({ kind: "time" })),
       nav("Reminders", false, () => {
         // On a phone, the menu closes behind it.
         state.navOpen = false;
@@ -354,12 +357,14 @@ async function render() {
   const main = h("main", {});
   const menu = h("button", { class: "icon menu-toggle", "aria-label": "Menu", onclick: () => { state.navOpen = !state.navOpen; render(); } }, icon("menu"));
   const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
-  app.replaceChildren(sidebar(), scrim ?? "", h("div", { class: "content" }, h("div", { class: "topbar" }, menu), main));
+  app.replaceChildren(sidebar(), scrim ?? "",
+    h("div", { class: "content" }, h("div", { class: "topbar" }, menu), state.view.kind === "time" ? null : timerBar(), main));
   applyAccent(activeProfile()?.color ?? DEFAULT_COLOR);
   const v = state.view;
   showAddon(v.kind === "addon" ? v.id : null);
   if (v.kind === "calendar") await renderCalendar(main);
   else if (v.kind === "habits") await renderHabits(main);
+  else if (v.kind === "time") await renderTime(main);
   else if (v.kind === "tasks") await renderTasks(main, v.filter);
 }
 

@@ -5,6 +5,8 @@ const PATHS = {
   menu: "M4 7h16M4 12h16M4 17h16",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
+  play: "M8 5.5v13l10.5-6.5z",
+  stop: "M7 7h10v10H7z",
   left: "M15 6l-6 6 6 6",
   right: "M9 6l6 6-6 6",
   close: "M6 6l12 12M18 6L6 18",

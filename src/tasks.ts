@@ -8,6 +8,7 @@ import { filterDialog, sortSelect } from "./filters";
 import { icon } from "./icons";
 import { editEvent } from "./calendar";
 import { reminderField } from "./reminders";
+import { taskTimerButton } from "./timer";
 
 /** Open an event found by search: the whole event, or series. */
 function openEvent(e: CalEvent) {
@@ -124,6 +125,16 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
   // Date-only until a time is set: the reminder labels follow.
   const remind = reminderField(t.reminders, "task", () => !time.value);
   time.addEventListener("input", () => remind.refresh());
+  // Time tracked on it, filled in once known.
+  const spentHint = h("p", { class: "hint", hidden: true });
+  if (task) {
+    api.timeOnTask(task.id).then((sec) => {
+      if (sec >= 60) {
+        spentHint.textContent = `Time spent: ${formatDuration(Math.floor(sec / 60))}`;
+        spentHint.hidden = false;
+      }
+    }).catch(() => {});
+  }
   let removed = false;
   let asTemplate = false;
   const del = task
@@ -138,6 +149,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
     h("div", { class: "row" }, field("Due date", date), field("Time (optional)", time)),
     remind.el,
     h("div", { class: "row" }, field("Starts", start), field("Deadline", deadline), field("Estimate", estimate)),
+    spentHint,
     h("div", { class: "row" }, field("Repeat", repeatSelect("rrule", t.rrule)), field("Priority", priority)),
     h("div", { class: "row" }, field("List", list), field("Tags", tags)),
     field("Notes", notes),
@@ -219,6 +231,7 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
         h("span", { class: "task-title" }, t.title),
         meta.length ? h("span", { class: "task-meta" }, ...meta) : null,
       ),
+      !selection && !done ? taskTimerButton(t) : null,
       !t.parent_id && !selection
         ? h("button", { class: "icon subtle", title: "Add subtask", "aria-label": "Add subtask", onclick: () => editTask(null, { parent_id: t.id, list_id: t.list_id }) }, icon("plus"))
         : null,

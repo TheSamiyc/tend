@@ -72,7 +72,7 @@ export interface Reminder {
   body: string;
   /** When it reminded, local time. */
   at: string;
-  kind: "task" | "event" | "habit";
+  kind: "task" | "event" | "habit" | "focus";
   item_id: string;
   item_when: string;
 }
@@ -133,6 +133,39 @@ export interface HabitStatus {
   /** The last 7 days, today last. */
   week: HabitDay[];
   rate_30: number | null;
+}
+
+export type TimeKind = "track" | "focus" | "break";
+
+export interface TimeEntry {
+  id: string;
+  task_id: string | null;
+  task_title: string | null;
+  note: string;
+  kind: TimeKind;
+  /** UTC, "2026-12-16T03:00:00Z". */
+  start: string;
+  /** Null while running. */
+  end: string | null;
+  /** Planned minutes, for focus sessions and breaks. */
+  planned: number | null;
+  /** Seconds so far, when it was read. */
+  seconds: number;
+}
+
+export interface TimerStart {
+  task_id: string | null;
+  note: string;
+  kind: TimeKind;
+  planned: number | null;
+}
+
+/** start and end: local "YYYY-MM-DDTHH:MM" or UTC. */
+export interface TimeEntryInput {
+  task_id: string | null;
+  note: string;
+  start: string;
+  end: string;
 }
 
 export interface Task {
@@ -333,6 +366,15 @@ export const api = {
   habitUpdate: (id: string, input: HabitInput) => invoke<Habit>("habit_update", { id, input }),
   habitDelete: (id: string) => invoke<void>("habit_delete", { id }),
   habitRestore: (id: string) => invoke<void>("habit_restore", { id }),
+  timerRunning: () => invoke<TimeEntry | null>("timer_running"),
+  timerStart: (input: TimerStart) => invoke<TimeEntry>("timer_start", { input }),
+  timerStop: () => invoke<TimeEntry | null>("timer_stop"),
+  timeEntries: (from: string, to: string) => invoke<TimeEntry[]>("time_entries", { from, to }),
+  timeEntryAdd: (input: TimeEntryInput) => invoke<TimeEntry>("time_entry_add", { input }),
+  timeEntryUpdate: (id: string, input: TimeEntryInput) => invoke<TimeEntry>("time_entry_update", { id, input }),
+  timeEntryDelete: (id: string) => invoke<void>("time_entry_delete", { id }),
+  timeEntryRestore: (id: string) => invoke<void>("time_entry_restore", { id }),
+  timeOnTask: (id: string) => invoke<number>("time_on_task", { id }),
   /** null clears the day. */
   habitLog: (id: string, date: string, value: number | null) => invoke<HabitDay>("habit_log", { id, date, value }),
   templates: () => invoke<Template[]>("templates"),
