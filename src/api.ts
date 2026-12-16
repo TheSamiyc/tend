@@ -46,7 +46,7 @@ export interface Profile {
   sync: SyncMode;
   sync_folder: string | null;
   claude_access: boolean;
-  /** Claude inside tend (the person's own API key) may see this profile. */
+  /** The assistant inside tend (the person's own API key) may see this profile. */
   in_app_claude: boolean;
   notify: boolean;
   sync_id: string | null;
@@ -405,19 +405,46 @@ export interface Stats {
   habits: { habit_id: string; name: string; color: string | null; due: number; done: number }[];
 }
 
-/** Claude in tend: what the app knows, never the key itself. */
-export interface ClaudeStatus {
+export type AiProviderId = "anthropic" | "openai" | "openrouter" | "custom";
+
+/** A saved AI connection: never its key, only whether one is saved. */
+export interface AiConnection {
+  id: string;
+  provider: AiProviderId;
+  name: string;
+  model: string;
+  base_url?: string;
   key_saved: boolean;
-  key_store: string;
+}
+
+export interface AiProvider {
+  id: AiProviderId;
+  label: string;
+  short_name: string;
+  api_name: string;
   models: [string, string][];
+  key_url: string | null;
+  key_hint: string;
+  key_optional: boolean;
+  needs_base_url: boolean;
+}
+
+/** The assistant in tend: what the app knows, never a key itself. */
+export interface AiStatus {
+  connections: AiConnection[];
+  active: string | null;
+  key_store: string;
+  providers: AiProvider[];
   waiting: boolean;
 }
 
-export interface ClaudePending { id: string; tool: string; title: string; summary: string; destructive: boolean }
-export interface ClaudeAction { title: string; summary: string; status: "done" | "declined" | "failed"; error: string | null }
-export type ClaudeOutcome =
-  | { kind: "reply"; text: string; actions: ClaudeAction[]; note: string | null }
-  | { kind: "needs_approval"; text: string; pending: ClaudePending[]; actions: ClaudeAction[] };
+export interface AiConnectionInput { id: string | null; provider: AiProviderId; name: string; model: string; base_url: string | null }
+
+export interface AiPending { id: string; tool: string; title: string; summary: string; destructive: boolean }
+export interface AiAction { title: string; summary: string; status: "done" | "declined" | "failed"; error: string | null }
+export type AiOutcome =
+  | { kind: "reply"; text: string; actions: AiAction[]; note: string | null }
+  | { kind: "needs_approval"; text: string; pending: AiPending[]; actions: AiAction[] };
 
 export const api = {
   syncEnable: (id: string, parent: string, password: string) => invoke<Profile>("sync_enable", { id, parent, password }),
@@ -489,12 +516,14 @@ export const api = {
   noteRestore: (id: string) => invoke<void>("note_restore", { id }),
   /** Opens an http(s) or mailto link in the system's browser or mail app. */
   openLink: (url: string) => invoke<void>("open_link", { url }),
-  claudeStatus: () => invoke<ClaudeStatus>("claude_status"),
-  claudeKeySet: (key: string) => invoke<void>("claude_key_set", { key }),
-  claudeKeyRemove: () => invoke<void>("claude_key_remove"),
-  claudeReset: () => invoke<void>("claude_reset"),
-  claudeSend: (text: string, model: string) => invoke<ClaudeOutcome>("claude_send", { text, model }),
-  claudeDecide: (allowed: string[]) => invoke<ClaudeOutcome>("claude_decide", { allowed }),
+  aiStatus: () => invoke<AiStatus>("ai_status"),
+  aiConnectionSave: (connection: AiConnectionInput, key: string | null) => invoke<string>("ai_connection_save", { connection, key }),
+  aiConnectionRemove: (id: string) => invoke<void>("ai_connection_remove", { id }),
+  aiConnectionUse: (id: string) => invoke<void>("ai_connection_use", { id }),
+  aiModels: (id: string) => invoke<[string, string][]>("ai_models", { id }),
+  aiReset: () => invoke<void>("ai_reset"),
+  aiSend: (text: string) => invoke<AiOutcome>("ai_send", { text }),
+  aiDecide: (allowed: string[]) => invoke<AiOutcome>("ai_decide", { allowed }),
   timerRunning: () => invoke<TimeEntry | null>("timer_running"),
   timerStart: (input: TimerStart) => invoke<TimeEntry>("timer_start", { input }),
   timerStop: () => invoke<TimeEntry | null>("timer_stop"),

@@ -8,6 +8,11 @@
     id, name, color: window.__profileColor ?? "#6b8afd", sync, sync_folder: sync === "synced" ? "C:/Drive/tend-home" : null,
     claude_access: false, in_app_claude: !!window.__inAppClaude, notify: true, sync_id: null, last_synced: null, addons: {},
   });
+  const aiState = () => window.__ai ??= window.__aiConns
+    ? { connections: window.__aiConns, active: window.__aiConns[0]?.id ?? null }
+    : window.__claudeKey
+      ? { connections: [{ id: "claude", provider: "anthropic", name: "Claude", model: "claude-opus-5-5", key_saved: true }], active: "claude" }
+      : { connections: [], active: null };
   const daysBack = (n) => {
     const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -181,14 +186,52 @@
       if (i >= 0) db.profiles.profiles[i] = profile;
       return profile;
     },
-    claude_status: () => ({
-      key_saved: !!window.__claudeKey, key_store: "Windows Credential Manager", waiting: false,
-      models: [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]],
-    }),
-    claude_key_set: ({ key }) => { if (!key.startsWith("sk-")) throw "That doesn't look like a Claude API key."; window.__claudeKey = true; return null; },
-    claude_key_remove: () => { window.__claudeKey = false; return null; },
-    claude_reset: () => null,
-    claude_send: ({ text }) => {
+    // Saved AI connections. window.__claudeKey starts with the Claude
+    // connection tend 0.3 made; window.__aiConns with any list.
+    ai_status: () => {
+      const ai = aiState();
+      return {
+        connections: ai.connections.map((c) => ({ ...c })), active: ai.active, key_store: "Windows Credential Manager", waiting: false,
+        providers: [
+          { id: "anthropic", label: "Claude (Anthropic)", short_name: "Claude", api_name: "the Claude API",
+            models: [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]],
+            key_url: "https://console.anthropic.com/settings/keys", key_hint: "sk-ant-…", key_optional: false, needs_base_url: false },
+          { id: "openai", label: "ChatGPT (OpenAI)", short_name: "ChatGPT", api_name: "the OpenAI API",
+            models: [["gpt-6.3-astra", "GPT-6.3 Astra"], ["gpt-6.2-sol", "GPT-6.2 Sol"]],
+            key_url: "https://platform.openai.com/api-keys", key_hint: "sk-…", key_optional: false, needs_base_url: false },
+          { id: "openrouter", label: "OpenRouter", short_name: "OpenRouter", api_name: "OpenRouter",
+            models: [["~anthropic/claude-opus-latest", "Claude Opus (latest)"], ["~openai/gpt-sol-latest", "GPT Sol (latest)"]],
+            key_url: "https://openrouter.ai/settings/keys", key_hint: "sk-or-…", key_optional: false, needs_base_url: false },
+          { id: "custom", label: "Other (OpenAI-compatible server)", short_name: "My server", api_name: "the AI server",
+            models: [], key_url: null, key_hint: "Leave empty if the server needs none", key_optional: true, needs_base_url: true },
+        ],
+      };
+    },
+    ai_connection_save: ({ connection: c, key }) => {
+      const ai = aiState();
+      if (key !== null && /\s/.test(key)) throw "That doesn't look like an API key.";
+      if (!c.model) throw "Choose or type a model.";
+      if (c.provider === "custom" && !/^(https:\/\/.|http:\/\/localhost)/.test(c.base_url ?? "")) throw "Use an https:// address.";
+      const names = { anthropic: "Claude", openai: "ChatGPT", openrouter: "OpenRouter", custom: "My server" };
+      const old = ai.connections.find((x) => x.id === c.id);
+      if (!old && !key && c.provider !== "custom") throw `Paste your API key for ${names[c.provider]}.`;
+      const id = c.id ?? `c${ai.connections.length + 1}`;
+      const conn = { id, provider: c.provider, name: c.name || names[c.provider], model: c.model,
+        ...(c.base_url ? { base_url: c.base_url } : {}), key_saved: !!key || !!old?.key_saved };
+      if (old) Object.assign(old, conn);
+      else { ai.connections.push(conn); ai.active = id; }
+      return id;
+    },
+    ai_connection_remove: ({ id }) => {
+      const ai = aiState();
+      ai.connections = ai.connections.filter((c) => c.id !== id);
+      if (ai.active === id) ai.active = ai.connections[0]?.id ?? null;
+      return null;
+    },
+    ai_connection_use: ({ id }) => { aiState().active = id; return null; },
+    ai_models: () => [["openai/gpt-6.2-sol", "OpenAI: GPT-6.2 Sol"], ["google/gemini-3.5-pro", "Google: Gemini 3.5 Pro"]],
+    ai_reset: () => null,
+    ai_send: ({ text }) => {
       if (window.__claudeFail) { window.__claudeFail = false; throw "Couldn't reach the Claude API. Check the internet connection."; }
       if (/milk/i.test(text)) {
         return { kind: "needs_approval", text: "I'll add **Buy milk** for tomorrow.", actions: [],
@@ -196,7 +239,7 @@
       }
       return { kind: "reply", text: "You have **2 tasks** today:\n\n- Water plants\n- Call mom", actions: [], note: null };
     },
-    claude_decide: ({ allowed }) => ({
+    ai_decide: ({ allowed }) => ({
       kind: "reply", text: allowed.length ? "Added." : "Okay, I left it.", note: null,
       actions: [{ title: "Create task", summary: "title: Buy milk · due: 2026-12-17", status: allowed.length ? "done" : "declined", error: null }],
     }),

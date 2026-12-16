@@ -12,7 +12,7 @@ import { renderGoal, renderGoals } from "./goals";
 import { renderNote, renderNotes } from "./notes";
 import { loadRunning, renderTime, timerBar } from "./timer";
 import { renderInsights } from "./insights";
-import { claudeSetupDialog, renderClaude } from "./claude";
+import { assistantSetupDialog, renderAssistant } from "./assistant";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { applyAccent, DEFAULT_COLOR } from "./theme";
@@ -157,9 +157,9 @@ async function settingsDialog() {
     h("p", { class: "hint" }, "Add features, themes and connections to other apps. Each profile chooses its own addons."),
     h("button", { type: "button", class: "ghost", onclick: () => manageAddons() }, "Manage addons…"),
     ...updates,
-    h("h3", {}, "Claude in tend"),
-    h("p", { class: "hint" }, "Chat with Claude inside tend using your own Claude API key. Changes it wants to make are shown to you first."),
-    h("button", { type: "button", class: "ghost", onclick: () => claudeSetupDialog() }, "Set up Claude in tend…"),
+    h("h3", {}, "AI assistant"),
+    h("p", { class: "hint" }, "Chat inside tend with Claude, ChatGPT, models on OpenRouter or your own server, using your own API keys. Changes it wants to make are shown to you first."),
+    h("button", { type: "button", class: "ghost", onclick: () => assistantSetupDialog() }, "Set up the assistant…"),
     ...(snippet ? claudeSection(snippet) : []),
   ].filter(Boolean) as Node[]);
   if (!data) return;
@@ -246,7 +246,7 @@ async function profileDialog(existing?: Profile) {
     existing ? syncSection(existing) : h("p", { class: "hint" }, "New profiles start local only: their data never leaves this device. You can turn on sync later in the profile's settings."),
     h("label", { class: "check" }, notify, h("span", {}, "Show reminders from this profile")),
     ...times.nodes,
-    h("label", { class: "check" }, inApp, h("span", {}, "Let Claude in tend see this profile")),
+    h("label", { class: "check" }, inApp, h("span", {}, "Let the assistant in tend see this profile")),
     isPhone ? null : h("label", { class: "check" }, claude, h("span", {}, "Let Claude Desktop see this profile")),
   ].filter(Boolean) as Node[], existing ? "Save" : "Create", del);
   if (deleted && existing) {
@@ -341,7 +341,7 @@ function sidebar(): HTMLElement {
       nav("Notes", v.kind === "notes" || v.kind === "note", () => go({ kind: "notes" })),
       nav("Time", v.kind === "time", () => go({ kind: "time" })),
       nav("Insights", v.kind === "insights", () => go({ kind: "insights" })),
-      nav("Claude", v.kind === "claude", () => go({ kind: "claude" })),
+      nav("Assistant", v.kind === "claude", () => go({ kind: "claude" })),
       nav("Reminders", false, () => {
         // On a phone, the menu closes behind it.
         state.navOpen = false;
@@ -405,7 +405,7 @@ async function render() {
   else if (v.kind === "habits") await renderHabits(main);
   else if (v.kind === "time") await renderTime(main);
   else if (v.kind === "insights") await renderInsights(main);
-  else if (v.kind === "claude") await renderClaude(main);
+  else if (v.kind === "claude") await renderAssistant(main);
   else if (v.kind === "goals") await renderGoals(main);
   else if (v.kind === "goal") await renderGoal(main, v.id);
   else if (v.kind === "notes") await renderNotes(main);

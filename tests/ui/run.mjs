@@ -1108,48 +1108,141 @@ test("Insights can be customized, and say when there's nothing yet", async () =>
   assert(errors.length === 0, errors.join("\n"));
 });
 
-test("Claude in tend needs a key and the profile's own switch", async () => {
+test("The assistant needs a connection and the profile's own switch", async () => {
   const { page, errors } = await open();
-  await page.getByRole("button", { name: "Claude", exact: true }).click();
-  await page.getByText("uses your own Claude API key").waitFor();
-  await page.getByRole("button", { name: "Set up Claude…" }).click();
-  const dlg = page.locator("dialog[open]");
-  await dlg.getByText("never in tend's files or in synced data").waitFor();
-  await dlg.getByLabel("API key").fill("sk-ant-test");
-  await dlg.getByLabel("Model").selectOption("claude-sonnet-5-5");
-  await dlg.getByLabel('Let Claude in tend see "Home"').check();
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  await page.getByText("Add a connection to start").waitFor();
+  await page.getByRole("button", { name: "Set up the assistant…" }).click();
+  let dlg = page.locator("dialog[open]");
+  await dlg.getByText("No connections yet.").waitFor();
+  await dlg.getByLabel('Let the assistant see "Home"').check();
+  await dlg.getByRole("button", { name: "Add connection…" }).click();
+  dlg = page.locator("dialog[open]");
+  await dlg.getByRole("heading", { name: "Add an AI connection" }).waitFor();
+  await dlg.getByText("never in tend's files or synced data").waitFor();
+  // Claude first; picking ChatGPT swaps the suggested model and the key help.
+  assert(await dlg.getByLabel("Model").inputValue() === "claude-opus-5-5");
+  await dlg.getByLabel("Service").selectOption("openai");
+  assert(await dlg.getByLabel("Model").inputValue() === "gpt-6.3-astra", "suggested model follows the service");
+  await dlg.getByRole("button", { name: "platform.openai.com" }).waitFor();
+  assert(await dlg.getByLabel("Server address").isHidden(), "no address for OpenAI");
+  // No key: not saved, and the dialog comes back with what was typed.
+  await dlg.getByLabel("Model").fill("gpt-6.2-sol");
+  await dlg.getByRole("button", { name: "Add" }).click();
+  await page.getByText("Paste your API key for ChatGPT.").waitFor();
+  dlg = page.locator("dialog[open]");
+  assert(await dlg.getByLabel("Model").inputValue() === "gpt-6.2-sol", "kept what was typed");
+  await dlg.getByLabel("API key").fill("sk-openai-test");
+  await dlg.getByRole("button", { name: "Add" }).click();
+  // Back in the list, the new connection is in use.
+  dlg = page.locator("dialog[open]");
+  await dlg.getByRole("radio", { name: /ChatGPT/ }).waitFor();
+  assert(await dlg.getByRole("radio", { name: /ChatGPT/ }).isChecked(), "new connection in use");
+  const [saved] = await calls(page, "ai_connection_save");
+  assert(saved.args.connection.provider === "openai" && saved.args.connection.model === "gpt-6.2-sol", JSON.stringify(saved.args));
+  // The profile's switch, turned on before adding, was kept.
+  assert(await dlg.getByLabel('Let the assistant see "Home"').isChecked(), "switch kept");
   await dlg.getByRole("button", { name: "Save" }).click();
-  await page.getByRole("textbox", { name: "Message to Claude" }).waitFor();
-  assert((await calls(page, "claude_key_set"))[0].args.key === "sk-ant-test", "key saved through the backend");
+  await page.getByRole("textbox", { name: "Message to the assistant" }).waitFor();
+  const keys = (await calls(page, "ai_connection_save")).map((c) => c.args.key);
+  assert(JSON.stringify(keys) === '[null,"sk-openai-test"]', JSON.stringify(keys));
   const [u] = await calls(page, "profile_update");
   assert(u.args.profile.in_app_claude === true && u.args.profile.claude_access === false, JSON.stringify(u.args.profile));
-  assert(await page.evaluate(() => localStorage.getItem("tend.claude.model")) === "claude-sonnet-5-5", "model kept");
-  // The page never holds the key: nothing returns it.
-  const status = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("claude_status"));
-  assert(!JSON.stringify(status).includes("sk-ant-test"), JSON.stringify(status));
+  await page.getByText("messages go to the OpenAI API with your key").waitFor();
+  // The page never holds a key: nothing returns it.
+  const status = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("ai_status"));
+  assert(!JSON.stringify(status).includes("sk-openai-test"), JSON.stringify(status));
   assert(errors.length === 0, errors.join("\n"));
 });
 
-test("Claude answers, and asks before changing anything", async () => {
+test("Saved connections switch in one tap, without asking for keys again", async () => {
+  const { page, errors } = await openWith(() => {
+    window.__inAppClaude = true;
+    window.__aiConns = [
+      { id: "claude", provider: "anthropic", name: "Claude", model: "claude-sonnet-5-5", key_saved: true },
+      { id: "c2", provider: "openrouter", name: "OpenRouter", model: "~openai/gpt-sol-latest", key_saved: true },
+      { id: "c3", provider: "custom", name: "Laptop Ollama", model: "llama3.3", base_url: "http://localhost:11434/v1", key_saved: false },
+    ];
+  }, { reducedMotion: "reduce" }); // a dialog checked while it fades in would fail on contrast
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message to the assistant" });
+  await box.fill("What's on today?");
+  await box.press("Enter");
+  await page.getByRole("log", { name: "Conversation" }).locator("strong", { hasText: "2 tasks" }).waitFor();
+  const switcher = page.getByRole("combobox", { name: "AI connection in use" });
+  assert(await switcher.locator("option:checked").textContent() === "Claude · Claude Sonnet 5.5");
+  await switcher.selectOption("c2");
+  await page.getByText("Now using OpenRouter. New chat started.").waitFor();
+  await page.getByText("Using OpenRouter (GPT Sol (latest))").waitFor();
+  await page.getByText("Try:").waitFor();
+  assert((await calls(page, "ai_connection_use"))[0].args.id === "c2");
+  assert((await calls(page, "ai_reset")).length === 1, "the old chat is forgotten");
+  // A local server with no key is ready to use.
+  await switcher.selectOption("c3");
+  await box.waitFor();
+  assert(await box.getAttribute("placeholder") === "Ask Laptop Ollama…");
+  assert((await calls(page, "ai_connection_save")).length === 0, "switching never asks for a key");
+
+  // Editing keeps the key unless a new one is pasted, and can load the service's models.
+  await page.getByRole("button", { name: "Assistant settings…" }).click();
+  let dlg = page.locator("dialog[open]");
+  await dlg.getByRole("button", { name: "Edit OpenRouter" }).click();
+  dlg = page.locator("dialog[open]");
+  assert(await dlg.getByLabel("Service").isDisabled(), "a connection stays with its service");
+  await dlg.getByPlaceholder("Saved. Paste a new key to replace it.").waitFor();
+  await dlg.getByRole("button", { name: "Load models" }).click();
+  await page.getByText("2 models available").waitFor();
+  await dlg.getByLabel("Model").fill("google/gemini-3.5-pro");
+  await dlg.getByRole("button", { name: "Save" }).click();
+  const [edit] = await calls(page, "ai_connection_save");
+  assert(edit.args.key === null && edit.args.connection.id === "c2" && edit.args.connection.model === "google/gemini-3.5-pro", JSON.stringify(edit.args));
+  // Removing asks first.
+  dlg = page.locator("dialog[open]");
+  await dlg.getByRole("button", { name: "Remove Laptop Ollama" }).click();
+  await page.locator("dialog[open]").getByRole("button", { name: "Remove" }).click();
+  dlg = page.locator("dialog[open]");
+  await dlg.getByRole("radio", { name: /Claude/ }).waitFor();
+  assert(await dlg.getByRole("radio", { name: /Laptop Ollama/ }).count() === 0, "removed");
+  const a11y = await axeProblems(page, "dialog[open]");
+  assert(a11y.length === 0, a11y.join("\n"));
+  await dlg.getByRole("button", { name: "Cancel" }).click();
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("The Claude model chosen in tend 0.3 moves into its connection", async () => {
+  const { page, errors } = await openWith(() => {
+    window.__claudeKey = true; window.__inAppClaude = true;
+    localStorage.setItem("tend.claude.model", "claude-haiku-5-5");
+  });
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  await page.getByText("Using Claude (Claude Haiku 5.5)").waitFor();
+  const [m] = await calls(page, "ai_connection_save");
+  assert(m.args.connection.id === "claude" && m.args.connection.model === "claude-haiku-5-5" && m.args.key === null, JSON.stringify(m.args));
+  assert(await page.evaluate(() => localStorage.getItem("tend.claude.model")) === null, "moved, not copied");
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("The assistant answers, and asks before changing anything", async () => {
   const { page, errors } = await openWith(() => { window.__claudeKey = true; window.__inAppClaude = true; });
-  await page.getByRole("button", { name: "Claude", exact: true }).click();
-  const box = page.getByRole("textbox", { name: "Message to Claude" });
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message to the assistant" });
   await box.fill("What's on today?");
   await box.press("Enter");
   const log = page.getByRole("log", { name: "Conversation" });
   await log.locator("strong", { hasText: "2 tasks" }).waitFor();
-  const [sent] = await calls(page, "claude_send");
-  assert(sent.args.text === "What's on today?" && sent.args.model === "claude-opus-5-5", JSON.stringify(sent.args));
+  const [sent] = await calls(page, "ai_send");
+  assert(sent.args.text === "What's on today?", JSON.stringify(sent.args));
   await box.fill("Remind me to buy milk");
   await page.getByRole("button", { name: "Send" }).click();
   const card = page.getByRole("region", { name: "Changes to approve" });
   await card.getByText("title: Buy milk · due: 2026-12-17").waitFor();
-  assert((await calls(page, "claude_decide")).length === 0, "nothing changes before the person answers");
+  await card.getByText("Claude wants to make this change:").waitFor();
+  assert((await calls(page, "ai_decide")).length === 0, "nothing changes before the person answers");
   const a11y = await axeProblems(page);
   assert(a11y.length === 0, a11y.join("\n"));
   await card.getByRole("button", { name: "Allow" }).click();
   await log.getByText("Done · Create task").waitFor();
-  assert(JSON.stringify((await calls(page, "claude_decide"))[0].args.allowed) === '["c1"]', "allowed the change");
+  assert(JSON.stringify((await calls(page, "ai_decide"))[0].args.allowed) === '["c1"]', "allowed the change");
   await card.waitFor({ state: "detached" });
   // A failed message goes back in the box.
   await page.evaluate(() => { window.__claudeFail = true; });
@@ -1162,12 +1255,12 @@ test("Claude answers, and asks before changing anything", async () => {
   assert(errors.length === 0, errors.join("\n"));
 });
 
-test("Claude's chat reads well in dark mode and is easy to tap on a phone", async () => {
+test("The assistant's chat reads well in dark mode and is easy to tap on a phone", async () => {
   const { page, errors } = await openWith(() => { window.__claudeKey = true; window.__inAppClaude = true; },
     { colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Claude", exact: true }).click();
-  const box = page.getByRole("textbox", { name: "Message to Claude" });
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message to the assistant" });
   await box.fill("buy milk");
   await page.getByRole("button", { name: "Send" }).click();
   await page.getByRole("region", { name: "Changes to approve" }).waitFor();
@@ -1228,9 +1321,15 @@ for (const scheme of ["light", "dark"]) {
     await page.locator(".tile").first().waitFor();
     await page.getByText("Show as table").first().click();
     await check("insights");
-    await page.getByRole("button", { name: "Claude", exact: true }).click();
-    await page.getByRole("button", { name: "Set up Claude…" }).waitFor();
-    await check("claude setup");
+    await page.getByRole("button", { name: "Assistant", exact: true }).click();
+    await page.getByRole("button", { name: "Set up the assistant…" }).click();
+    await page.getByRole("button", { name: "Add connection…" }).click();
+    await page.getByRole("heading", { name: "Add an AI connection" }).waitFor();
+    await check("add an AI connection", "dialog[open]");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("heading", { name: "AI assistant" }).waitFor();
+    await check("assistant setup");
+    await page.locator("dialog[open]").getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Time", exact: true }).click();
     await page.locator(".time-entry").first().waitFor();
     await check("time");
@@ -1343,9 +1442,9 @@ test("On a phone every control is big enough to tap", async () => {
   problems.push(...await small("customize insights"));
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Claude", exact: true }).click();
-  await page.getByRole("button", { name: "Set up Claude…" }).waitFor();
-  problems.push(...await small("claude setup"));
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  await page.getByRole("button", { name: "Set up the assistant…" }).waitFor();
+  problems.push(...await small("assistant setup"));
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Time", exact: true }).click();
   await page.locator(".time-entry").first().waitFor();

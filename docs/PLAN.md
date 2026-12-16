@@ -21,7 +21,7 @@ Agreed on 2026-12-14. Windows and Android first.
 ### 2. Notifications, sync and Android
 - Reminders through system notifications on Windows and Android
 - Per-profile sync switch:
-  - **Local only**: data never leaves the device (unless the person turns on Claude in tend or Claude Desktop for it)
+  - **Local only**: data never leaves the device (unless the person turns on the AI assistant or Claude Desktop for it)
   - **Synced**: through a folder the user picks (Google Drive, Syncthing, ...), encrypted with a password the user chooses
 - Offline edits on two devices are merged, not overwritten
 - Build and test on Android
