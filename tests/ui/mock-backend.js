@@ -175,6 +175,25 @@
     },
     "plugin:dialog|save": () => "C:/Users/me/Documents/tend-calendar.ics",
     export_ics: () => true,
+    // Appearance: kept in localStorage so it survives a reload. Tests can
+    // start with window.__appearance (text) and window.__themes ([{ id, text }]).
+    appearance_get: () => localStorage.getItem("__mock.appearance") ?? window.__appearance ?? "",
+    appearance_set: ({ text }) => { JSON.parse(text); localStorage.setItem("__mock.appearance", text); return null; },
+    themes_list: () => JSON.parse(localStorage.getItem("__mock.themes") ?? "null") ?? window.__themes ?? [],
+    theme_write: ({ id, text }) => {
+      JSON.parse(text);
+      const list = (JSON.parse(localStorage.getItem("__mock.themes") ?? "null") ?? window.__themes ?? []).filter((t) => t.id !== id);
+      list.push({ id, text });
+      localStorage.setItem("__mock.themes", JSON.stringify(list));
+      return null;
+    },
+    theme_delete: ({ id }) => {
+      const list = (JSON.parse(localStorage.getItem("__mock.themes") ?? "null") ?? window.__themes ?? []).filter((t) => t.id !== id);
+      localStorage.setItem("__mock.themes", JSON.stringify(list));
+      return null;
+    },
+    themes_open_folder: () => null,
+    theme_export: () => true,
     app_version: () => "0.0.0-test",
     reminder_defaults: () => ({ enabled: true, event_lead_minutes: 10, day_start: "09:00" }),
     reminders_recent: () => db.reminders,

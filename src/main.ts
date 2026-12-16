@@ -15,13 +15,25 @@ import { renderInsights } from "./insights";
 import { assistantSetupDialog, renderAssistant } from "./assistant";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
-import { applyAccent, DEFAULT_COLOR } from "./theme";
+import { DEFAULT_COLOR } from "./theme";
+import { apply as applyLook, currentLook, loadAppearance, setProfileColor } from "./appearance";
+import { renderAppearance } from "./appearance-page";
+import { StartPage } from "./theme-file";
 import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDialog } from "./reminders";
 
 export type View =
   | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "time" }
   | { kind: "goals" } | { kind: "goal"; id: string } | { kind: "notes" } | { kind: "note"; id: string } | { kind: "insights" } | { kind: "claude" }
-  | { kind: "addon"; id: string };
+  | { kind: "appearance" } | { kind: "addon"; id: string };
+
+/** The view a start page opens. */
+function startView(page: StartPage): View {
+  switch (page) {
+    case "today": case "upcoming": case "all": return { kind: "tasks", filter: { kind: page } };
+    case "assistant": return { kind: "claude" };
+    default: return { kind: page };
+  }
+}
 
 const state: {
   profiles: ProfilesView | null; lists: List[]; tags: string[]; filters: SavedFilter[]; view: View; navOpen: boolean;
@@ -153,6 +165,9 @@ async function settingsDialog() {
     isPhone ? null : h("h3", {}, "App"),
     isPhone ? null : check("tray", s.close_to_tray, "Keep running in the tray when the window is closed, so reminders still arrive"),
     isPhone ? null : check("autostart", s.autostart, "Start tend when you sign in"),
+    h("h3", {}, "Appearance"),
+    h("p", { class: "hint" }, "Theme, light or dark, font, text size, colors, roundness, spacing and layout."),
+    h("button", { type: "button", class: "ghost", onclick: (e: Event) => { closeDialogOf(e.currentTarget); go({ kind: "appearance" }); } }, "Change the appearance…"),
     h("h3", {}, "Addons"),
     h("p", { class: "hint" }, "Add features, themes and connections to other apps. Each profile chooses its own addons."),
     h("button", { type: "button", class: "ghost", onclick: () => manageAddons() }, "Manage addons…"),
@@ -387,7 +402,7 @@ function sidebar(): HTMLElement {
       ? h("p", { class: "sync-error", title: state.syncErrors.map((e) => `${e.profile}: ${e.message}`).join("\n") },
           `⚠ Sync problem: ${state.syncErrors[0].profile}`)
       : null,
-    nav("Settings", false, settingsDialog),
+    nav("Settings", v.kind === "appearance", settingsDialog),
   );
 }
 
@@ -398,7 +413,7 @@ async function render() {
   const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
   app.replaceChildren(sidebar(), scrim ?? "",
     h("div", { class: "content" }, h("div", { class: "topbar" }, menu), state.view.kind === "time" ? null : timerBar(), main));
-  applyAccent(activeProfile()?.color ?? DEFAULT_COLOR);
+  setProfileColor(activeProfile()?.color ?? DEFAULT_COLOR);
   const v = state.view;
   showAddon(v.kind === "addon" ? v.id : null);
   if (v.kind === "calendar") await renderCalendar(main);
@@ -410,13 +425,18 @@ async function render() {
   else if (v.kind === "goal") await renderGoal(main, v.id);
   else if (v.kind === "notes") await renderNotes(main);
   else if (v.kind === "note") await renderNote(main, v.id);
+  else if (v.kind === "appearance") await renderAppearance(main);
   else if (v.kind === "tasks") await renderTasks(main, v.filter);
 }
 
-attempt(refresh);
+attempt(async () => {
+  await loadAppearance();
+  state.view = startView(currentLook().layout.start);
+  await refresh();
+});
 startUpdateChecks();
-// The accent's text and fill colors depend on light or dark mode.
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => render());
+// "Same as system" follows the system's mode; the accent's colors depend on it too.
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { applyLook(); render(); });
 // A reminder was shown: update the count beside Reminders. On phones the
 // system shows them, so look again every minute.
 async function recheckReminders() {

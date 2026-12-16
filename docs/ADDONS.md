@@ -67,6 +67,12 @@ addons start again.
 
 ## Themes
 
+Most themes don't need an addon: a **theme file** can set colors, fonts, text
+size, roundness, spacing and layout, and people can install one from the
+Appearance page ([THEMES.md](THEMES.md)). Write an addon theme when you need
+CSS that a theme file can't express. Addon CSS loads after the theme file and
+the person's own changes, so it wins over them.
+
 tend's look comes from CSS variables (the full list is in
 [`docs/DESIGN.md`](DESIGN.md)). A theme usually only overrides these:
 

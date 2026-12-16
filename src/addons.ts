@@ -65,6 +65,12 @@ const views: AddonViewEntry[] = [];
 let onViewsChanged: () => void = () => {};
 let host: HTMLElement;
 
+/** Names of the addons whose CSS is styling tend in the open profile. */
+let styledBy: string[] = [];
+export function addonThemeNames(): string[] {
+  return styledBy;
+}
+
 export function addonViews(): AddonViewEntry[] {
   return views;
 }
@@ -285,6 +291,7 @@ export async function syncAddons(profile: string, changed: () => void) {
 
   // Themes
   document.querySelectorAll("style[data-addon]").forEach((el) => el.remove());
+  styledBy = on.filter((a) => a.manifest.styles).map((a) => a.manifest.name);
   for (const a of on.filter((a) => a.manifest.styles)) {
     const css = await invoke<string>("addon_file", { id: a.manifest.id, profile, which: "styles" }).catch(() => "");
     document.head.append(h("style", { "data-addon": a.manifest.id }, css));

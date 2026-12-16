@@ -7,6 +7,25 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
+    <script>
+      // Show the last look from the first frame, before the app has loaded
+      // (src/appearance.ts keeps this copy up to date). In <body>, so the style
+      // lands after the stylesheet in <head> and wins over its defaults.
+      try {
+        const root = document.documentElement;
+        const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+        const boot = JSON.parse(localStorage.getItem("tend.boot") || "null");
+        const mode = boot && boot.mode !== "system" ? boot.mode : dark ? "dark" : "light";
+        root.dataset.mode = mode;
+        if (boot) {
+          for (const [k, v] of Object.entries(boot.attrs || {})) root.setAttribute(k, String(v));
+          const style = document.createElement("style");
+          style.id = "tend-theme";
+          style.textContent = String(boot[mode] || "");
+          document.head.append(style);
+        }
+      } catch {}
+    </script>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -1508,6 +1508,287 @@ test("On a phone every control is big enough to tap", async () => {
   assert(problems.length === 0, problems.join(" | "));
 });
 
+// ---- Appearance and themes ----
+
+async function openAppearance(page) {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Change the appearance…" }).click();
+  await page.getByRole("heading", { name: "Appearance", level: 1 }).waitFor();
+}
+const cssVar = (page, name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+const bodyStyle = (page, prop) => page.evaluate((p) => getComputedStyle(document.body)[p], prop);
+/** Contrast between two computed CSS colors (rgb()). */
+const ratioOf = (page, fg, bg) => page.evaluate(([a, b]) => {
+  const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const lum = (c) => { const v = rgb(c).map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}, [fg, bg]);
+
+test("The theme format refuses what isn't a theme and keeps colors readable", async () => {
+  const { page } = await open();
+  const r = await page.evaluate(async () => {
+    const t = await import("/src/theme-file.ts");
+    const { contrast, parseColor } = await import("/src/theme.ts");
+    const throws = (v, whole = true) => { try { t.checkTheme(v, whole); return false; } catch { return true; } };
+    const messy = t.checkTheme({
+      tend_theme: 3, name: "Messy", colors: { light: { bg: "red; } body { display:none", text: "#123456", glow: "#fff" }, sepia: {} },
+      font: { family: "Comic\"; } *{x:y", size: 99 }, shape: { radius: -4 }, density: "huge", layout: { sidebar: "top", start: "calendar", panes: 3 },
+      wobble: true,
+    });
+    const unreadable = t.resolve({ colors: { light: { bg: "#888888", panel: "#8a8a8a", text: "#777777", muted: "#999999" } } });
+    const pal = unreadable.palettes.light;
+    const c = (a, b) => contrast(parseColor(a), parseColor(b));
+    const onlyDark = t.resolve({ colors: { dark: { bg: "#0f1424", text: "#e4e9f7" } } });
+    const round = t.resolve(t.checkTheme(t.toFile(t.resolve(t.BUILT_IN.paper), { name: "Copy" })).theme);
+    return {
+      notObject: throws([1]) && throws("x") && throws(null),
+      noVersion: throws({ name: "x" }),
+      changesNeedNoVersion: !throws({ density: "roomy" }, false),
+      messy: messy.theme, notes: messy.notes,
+      fixed: [c(pal.text, pal.bg), c(pal.text, pal.panel), c(pal.muted, pal.bg), c(pal.muted, pal.panel), c(pal.danger, pal.bg)],
+      fixes: unreadable.fixes,
+      sameBothModes: onlyDark.palettes.light.bg === "#0f1424" && onlyDark.palettes.dark.bg === "#0f1424",
+      roundTrip: JSON.stringify(round.palettes) === JSON.stringify(t.resolve(t.BUILT_IN.paper).palettes) && round.font.family === "serif",
+      builtInFixes: Object.values(t.BUILT_IN).flatMap((d) => t.resolve(d).fixes),
+      ids: [t.themeId("My Theme!", []), t.themeId("My Theme", ["my-theme"]), t.themeId("???", [])],
+      css: t.themeCss(t.resolve({ font: { family: "Inter" } }), "light"),
+    };
+  });
+  assert(r.notObject && r.noVersion && r.changesNeedNoVersion, "bad input should be refused, changes need no version");
+  assert(JSON.stringify(r.messy) === JSON.stringify({ tend_theme: 1, name: "Messy", colors: { light: { text: "#123456" } },
+    font: { size: 22 }, shape: { radius: 0 }, layout: { start: "calendar" } }), JSON.stringify(r.messy));
+  for (const want of ["newer tend", "colors.light.bg", "colors.light.glow", "colors.sepia", "font.family", "Text size 99", "Roundness -4",
+    "density", "layout.sidebar", "layout.panes", "wobble"]) {
+    assert(r.notes.some((n) => n.includes(want)), `no note about ${want}: ${r.notes.join(" / ")}`);
+  }
+  assert(r.fixed.every((x) => x >= 4.5), `unreadable colors not fixed: ${r.fixed}`);
+  assert(r.fixes.length === 3 && r.fixes[0].startsWith("Text was darkened"), r.fixes.join(" / "));
+  assert(r.sameBothModes, "a dark-only theme should be dark in both modes");
+  assert(r.roundTrip, "a saved theme should load back the same");
+  assert(r.builtInFixes.length === 0, `built-in themes need no fixes: ${r.builtInFixes}`);
+  assert(JSON.stringify(r.ids) === JSON.stringify(["my-theme", "my-theme-2", "theme"]), r.ids);
+  assert(r.css.includes(`--font: "Inter", system-ui`), r.css);
+});
+
+test("Appearance changes show at once, are kept, and Reset brings back the default", async () => {
+  const { page, errors } = await open([], { colorScheme: "light", viewport: { width: 1200, height: 800 } });
+  await openAppearance(page);
+  await page.getByLabel("Dark", { exact: true }).check();
+  assert(await page.evaluate(() => document.documentElement.dataset.mode) === "dark", "mode should be dark");
+  assert(await bodyStyle(page, "backgroundColor") === "rgb(24, 24, 26)", "dark background");
+  const size = page.getByLabel("Text size");
+  await size.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  assert(await bodyStyle(page, "fontSize") === "16px", `text size ${await bodyStyle(page, "fontSize")}`);
+  assert((await page.locator(".range-value").first().innerText()) === "16px", "slider shows its value");
+  await page.getByLabel("Roomy").check();
+  assert(await cssVar(page, "--density") === "1.25", "roomy spacing");
+  await page.locator("select[name=font]").selectOption("__custom");
+  await page.getByLabel("Font name, as installed on this device").fill("Inter");
+  await page.getByLabel("Font name, as installed on this device").press("Enter");
+  await page.waitForFunction(() => getComputedStyle(document.body).fontFamily.startsWith("Inter"));
+  await page.getByLabel("Right", { exact: true }).check();
+  const side = () => page.evaluate(() => document.querySelector(".sidebar").getBoundingClientRect().left > document.querySelector("main").getBoundingClientRect().left);
+  assert(await side(), "sidebar should be on the right");
+  await page.getByLabel("Open tend to").selectOption("habits");
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("__mock.appearance") ?? "{}").changes?.layout?.start === "habits");
+  // Kept: after a restart tend opens to Habits, dark, 16px, sidebar right.
+  await page.reload();
+  await page.getByRole("heading", { name: "Habits" }).waitFor();
+  assert(await page.evaluate(() => document.documentElement.dataset.mode) === "dark" && await bodyStyle(page, "fontSize") === "16px" && await side(),
+    "the look should survive a restart");
+  const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("__mock.appearance")));
+  assert(saved.tend_appearance === 1 && saved.base === "minimal" && saved.changes.font.size === 16 && saved.changes.density === "roomy", JSON.stringify(saved));
+  // Reset: back to the default look, nothing else touched.
+  await openAppearance(page);
+  await page.getByRole("button", { name: "Reset to default" }).click();
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.sidebar === "left");
+  assert(await bodyStyle(page, "fontSize") === "14px" && await bodyStyle(page, "backgroundColor") === "rgb(251, 251, 250)", "default look");
+  assert((await calls(page, "settings_set")).length === 0, "reset must not touch other settings");
+  // Undo brings the changes back.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.sidebar === "right");
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("The look shows from the first frame after a restart, and matches the format's documentation", async () => {
+  const { page } = await open();
+  await openAppearance(page);
+  await page.getByLabel("Slate").check();
+  await page.getByLabel("Dark", { exact: true }).check();
+  // Before the app's code runs, the start-up script has already put the look in place.
+  await page.route("**/src/main.ts", (r) => r.fulfill({ contentType: "text/javascript", body: "" }));
+  await page.reload();
+  const early = await page.evaluate(() => {
+    const style = document.getElementById("tend-theme");
+    const sheets = [...document.querySelectorAll('link[rel=stylesheet], style')];
+    return { mode: document.documentElement.dataset.mode, last: sheets.at(-1) === style, bg: getComputedStyle(document.body).backgroundColor };
+  });
+  assert(early.mode === "dark" && early.last && early.bg === "rgb(17, 22, 30)", JSON.stringify(early));
+  await page.unroute("**/src/main.ts");
+  // docs/theme.schema.json lists the same choices the app accepts.
+  const same = await page.evaluate(async () => {
+    const t = await import("/src/theme-file.ts");
+    const schema = await (await fetch("/docs/theme.schema.json")).json();
+    const p = schema.properties;
+    return JSON.stringify(p.layout.properties.start.enum) === JSON.stringify(t.START_PAGES.map(([id]) => id)) &&
+      JSON.stringify(Object.keys(schema.$defs.palette.properties)) === JSON.stringify(t.PALETTE_KEYS) &&
+      p.font.properties.size.minimum === t.LIMITS.fontSize.min && p.font.properties.size.maximum === t.LIMITS.fontSize.max &&
+      p.shape.properties.radius.minimum === t.LIMITS.radius.min && p.shape.properties.radius.maximum === t.LIMITS.radius.max &&
+      Object.keys(t.FONTS).every((f) => p.font.properties.family.description.includes(f));
+  });
+  assert(same, "docs/theme.schema.json and src/theme-file.ts disagree");
+});
+
+test("Undo steps back one change at a time, and a slider drag is one step", async () => {
+  const { page } = await open();
+  await openAppearance(page);
+  const undo = page.getByRole("button", { name: "Undo" });
+  assert(await undo.isDisabled(), "nothing to undo yet");
+  await page.getByLabel("Compact").check();
+  const round = page.getByLabel("Roundness");
+  await round.focus();
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowLeft");
+  // Keys on a slider each fire "change", so this is 4 steps; one drag is one.
+  await round.evaluate((el) => { for (const v of [3, 2, 1, 0]) { el.value = v; el.dispatchEvent(new Event("input")); } el.dispatchEvent(new Event("change")); });
+  assert(await cssVar(page, "--radius") === "0px", "radius 0");
+  await undo.click();
+  assert(await cssVar(page, "--radius") === "4px", `one drag should undo at once: ${await cssVar(page, "--radius")}`);
+  for (let i = 0; i < 4; i++) await page.getByRole("button", { name: "Undo" }).click();
+  assert(await cssVar(page, "--radius") === "8px", "back to 8px");
+  await page.getByRole("button", { name: "Undo" }).click();
+  assert(await cssVar(page, "--density") === "1", "compact undone");
+  assert(await page.getByRole("button", { name: "Undo" }).isDisabled(), "nothing left to undo");
+});
+
+test("Colors that would be hard to read are adjusted, and the page says so", async () => {
+  const { page } = await open([], { colorScheme: "light" });
+  await openAppearance(page);
+  await page.getByText("Theme colors for light mode").click();
+  await page.locator("input[name=color-text]").evaluate((el) => { el.value = "#f0f0f0"; el.dispatchEvent(new Event("input")); el.dispatchEvent(new Event("change")); });
+  await page.getByRole("status").filter({ hasText: "adjusted so text stays readable" }).waitFor();
+  const r = await ratioOf(page, await bodyStyle(page, "color"), await bodyStyle(page, "backgroundColor"));
+  assert(r >= 4.5, `text contrast ${r.toFixed(2)}`);
+  // A custom accent still gets readable button text.
+  await page.getByLabel("One color everywhere").check();
+  await page.getByLabel("Accent color").evaluate((el) => { el.value = "#ffee00"; el.dispatchEvent(new Event("input")); el.dispatchEvent(new Event("change")); });
+  await page.getByRole("button", { name: "Today" }).click();
+  const btn = page.locator(".count").first();
+  const fg = await btn.evaluate((el) => getComputedStyle(el).color);
+  const bg = await btn.evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert(await ratioOf(page, fg, bg) >= 4.5, "accent text should read on the yellow accent");
+  assert(bg === "rgb(255, 238, 0)", `accent should be the custom color, got ${bg}`);
+});
+
+test("Themes can be saved, imported, exported and deleted", async () => {
+  const { page, errors } = await open();
+  await openAppearance(page);
+  await page.getByLabel("Slate").check();
+  await page.getByLabel("Roomy").check();
+  await page.getByRole("button", { name: "Save as theme…" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Evening");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText('Saved "Evening".').waitFor();
+  const file = JSON.parse((await calls(page, "theme_write")).at(-1).args.text);
+  assert((await calls(page, "theme_write")).at(-1).args.id === "evening", "file name");
+  assert(file.tend_theme === 1 && file.name === "Evening" && file.density === "roomy" && file.colors.light.bg === "#f8fafc", JSON.stringify(file));
+  assert(await page.getByRole("radio", { name: /^Evening/ }).isChecked(), "the new theme is in use");
+  assert((await page.getByRole("button", { name: "Clear my changes to this theme" }).isHidden()), "nothing changed on top of it");
+  // Import: not JSON, then not a theme, then a theme with a few bad parts.
+  const importFile = async (name, text) => {
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Import…" }).click();
+    await (await chooser).setFiles({ name, mimeType: "application/json", buffer: Buffer.from(text) });
+  };
+  await importFile("x.json", "{ nope");
+  await page.getByText("isn't valid JSON").waitFor();
+  await importFile("y.json", JSON.stringify({ colors: {} }));
+  await page.getByText("This isn't a tend theme").waitFor();
+  await importFile("ocean.json", JSON.stringify({ tend_theme: 1, name: "Ocean", colors: { dark: { bg: "#06283d", text: "#dff6ff" } }, sparkle: 1 }));
+  await page.getByRole("heading", { name: 'Imported "Ocean"' }).waitFor();
+  assert(await page.locator("dialog[open]").innerText().then((t) => t.includes('"sparkle"')), "lists what was left out");
+  await page.getByRole("button", { name: "OK" }).click();
+  assert(await page.getByRole("radio", { name: /^Ocean/ }).isChecked(), "imported theme in use");
+  assert(await bodyStyle(page, "backgroundColor") === "rgb(6, 40, 61)", "a dark-only theme is dark in light mode too");
+  // Export.
+  await page.getByRole("button", { name: "Export…" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "theme_export"));
+  const exported = (await calls(page, "theme_export"))[0].args;
+  assert(JSON.parse(exported.text).name === "Ocean" && exported.name === "ocean.json", JSON.stringify(exported));
+  // Delete the one in use: back to Minimal.
+  await page.getByRole("button", { name: "Delete theme Ocean" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('input[value="minimal"]')?.checked);
+  assert((await calls(page, "theme_delete"))[0].args.id === "ocean", "deleted the file");
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("Theme addons still style tend on top of the theme", async () => {
+  const { page } = await open([{ manifest: manifest("midnight", { styles: "theme.css" }), granted: [], css: ":root { --bg: #0f1424; }" }]);
+  assert(await bodyStyle(page, "backgroundColor") === "rgb(15, 20, 36)", "addon color");
+  await openAppearance(page);
+  await page.getByLabel("Paper").check();
+  assert(await bodyStyle(page, "backgroundColor") === "rgb(15, 20, 36)", "addon CSS still wins over the theme");
+  assert(await bodyStyle(page, "fontFamily").then((f) => f.includes("Georgia")), "the theme's font still applies");
+  await page.getByText("Also on in this profile: midnight").waitFor();
+});
+
+test("A damaged appearance or theme file doesn't stop tend", async () => {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(() => {
+    window.__appearance = "{ nope";
+    window.__themes = [{ id: "broken", text: "{" }, { id: "odd", text: JSON.stringify({ name: "No version" }) },
+      { id: "fine", text: JSON.stringify({ tend_theme: 1, name: "Fine", density: "wide" }) }];
+  });
+  await page.addInitScript(mock);
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  await openAppearance(page);
+  await page.getByText("Your appearance settings couldn't be read").waitFor();
+  const text = await page.locator("main").innerText();
+  assert(text.includes("broken.json") && text.includes("odd.json") && text.includes("1 part of this file couldn't be used"), text);
+  assert(await page.locator('input[value="minimal"]').isChecked(), "falls back to Minimal");
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+for (const scheme of ["light", "dark"]) {
+  test(`The Appearance page passes an accessibility check (${scheme})`, async () => {
+    const { page } = await open([], { colorScheme: scheme, reducedMotion: "reduce", viewport: { width: 1200, height: 900 } });
+    await openAppearance(page);
+    await page.getByText(`Theme colors for ${scheme} mode`).click();
+    await page.getByLabel("One color everywhere").check();
+    const problems = await axeProblems(page);
+    assert(problems.length === 0, problems.join(" | "));
+    for (const theme of ["Paper", "Slate", "High contrast"]) {
+      await page.getByLabel(theme).check();
+      const p = await axeProblems(page);
+      assert(p.length === 0, `${theme}: ${p.join(" | ")}`);
+    }
+  });
+}
+
+test("On a phone the Appearance page is easy to tap and the sidebar can open from the right", async () => {
+  const { page } = await open([], { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  await page.getByRole("button", { name: "Menu" }).click();
+  await openAppearance(page);
+  const small = await page.evaluate(() => [...document.querySelectorAll("main button, main select, main input:not([type=radio]), main .choice-option, main .theme-pick")]
+    .map((el) => [el.getAttribute("aria-label") || el.textContent.trim().slice(0, 20) || el.className, el.getBoundingClientRect()])
+    .filter(([, r]) => r.width && r.height < 44).map(([n, r]) => `${n} ${Math.round(r.height)}`));
+  assert(small.length === 0, small.join(", "));
+  await page.getByLabel("Right", { exact: true }).check();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.waitForTimeout(300);
+  const box = await page.locator(".sidebar").boundingBox();
+  assert(box.x + box.width >= 389 && box.x > 50, `the menu should slide in from the right: ${JSON.stringify(box)}`);
+  const menu = await page.getByRole("button", { name: "Menu" }).boundingBox();
+  assert(menu.x > 300, "menu button on the right");
+});
+
 let failed = 0;
 // UI_TESTS=word runs only the tests whose name contains it.
 const only = process.env.UI_TESTS?.toLowerCase();
