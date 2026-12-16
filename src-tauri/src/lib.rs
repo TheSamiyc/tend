@@ -213,6 +213,86 @@ fn habit_days(state: State<AppState>, id: String, from: String, to: String) -> R
 }
 
 #[tauri::command]
+fn goal_statuses(state: State<AppState>, include_done: bool) -> Res<Vec<tend_core::GoalStatus>> {
+    state.store.lock().unwrap().goal_statuses(include_done)
+}
+
+#[tauri::command]
+fn goals_all(state: State<AppState>) -> Res<Vec<tend_core::Goal>> {
+    state.store.lock().unwrap().goals(true, true)
+}
+
+#[tauri::command]
+fn goal_create(state: State<AppState>, input: tend_core::GoalInput) -> Res<tend_core::Goal> {
+    write(&state, |s| s.create_goal(input))
+}
+
+#[tauri::command]
+fn goal_update(state: State<AppState>, id: String, input: tend_core::GoalInput) -> Res<tend_core::Goal> {
+    write(&state, |s| s.update_goal(&id, input))
+}
+
+#[tauri::command]
+fn goal_set_done(state: State<AppState>, id: String, done: bool) -> Res<tend_core::Goal> {
+    write(&state, |s| s.set_goal_done(&id, done))
+}
+
+#[tauri::command]
+fn goal_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_goal(&id))
+}
+
+#[tauri::command]
+fn goal_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_goal(&id))
+}
+
+#[tauri::command]
+fn milestone_add(
+    state: State<AppState>,
+    goal_id: String,
+    title: String,
+    due: Option<String>,
+) -> Res<tend_core::Milestone> {
+    write(&state, |s| s.add_milestone(&goal_id, &title, due))
+}
+
+#[tauri::command]
+fn milestone_update(
+    state: State<AppState>,
+    id: String,
+    title: String,
+    due: Option<String>,
+) -> Res<tend_core::Milestone> {
+    write(&state, |s| s.update_milestone(&id, &title, due))
+}
+
+#[tauri::command]
+fn milestone_set_done(state: State<AppState>, id: String, done: bool) -> Res<tend_core::Milestone> {
+    write(&state, |s| s.set_milestone_done(&id, done))
+}
+
+#[tauri::command]
+fn milestone_delete(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.delete_milestone(&id))
+}
+
+#[tauri::command]
+fn milestone_restore(state: State<AppState>, id: String) -> Res<()> {
+    write(&state, |s| s.restore_milestone(&id))
+}
+
+#[tauri::command]
+fn task_set_goal(state: State<AppState>, task_id: String, goal_id: Option<String>) -> Res<()> {
+    write(&state, |s| s.set_task_goal(&task_id, goal_id.as_deref()))
+}
+
+#[tauri::command]
+fn habit_set_goal(state: State<AppState>, habit_id: String, goal_id: Option<String>) -> Res<()> {
+    write(&state, |s| s.set_habit_goal(&habit_id, goal_id.as_deref()))
+}
+
+#[tauri::command]
 fn timer_running(state: State<AppState>) -> Res<Option<tend_core::TimeEntry>> {
     state.store.lock().unwrap().running_timer()
 }
@@ -844,6 +924,20 @@ pub fn run() {
             habit_restore,
             habit_log,
             habit_days,
+            goal_statuses,
+            goals_all,
+            goal_create,
+            goal_update,
+            goal_set_done,
+            goal_delete,
+            goal_restore,
+            milestone_add,
+            milestone_update,
+            milestone_set_done,
+            milestone_delete,
+            milestone_restore,
+            task_set_goal,
+            habit_set_goal,
             timer_running,
             timer_start,
             timer_stop,

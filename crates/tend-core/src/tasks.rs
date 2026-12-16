@@ -37,6 +37,9 @@ pub struct Task {
     /// Its own reminders, in minutes before it is due. None: the default.
     #[serde(default)]
     pub reminders: Option<Vec<u32>>,
+    /// The goal it counts toward; set with `set_task_goal`.
+    #[serde(default)]
+    pub goal_id: Option<String>,
 }
 
 /// The editable fields of a task. Used for both create and update.
@@ -142,7 +145,7 @@ impl TaskInput {
 
 const TASK_COLS: &str =
     "id, list_id, parent_id, title, notes, due, priority, rrule, completed_at, created_at, start, deadline, estimate, \
-     reminders";
+     reminders, goal_id";
 
 fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -161,6 +164,7 @@ fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
         deadline: r.get(11)?,
         estimate_minutes: r.get(12)?,
         reminders: crate::reminders::decode_offsets(r.get(13)?),
+        goal_id: r.get(14)?,
     })
 }
 

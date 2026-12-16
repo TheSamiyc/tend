@@ -99,6 +99,7 @@ pub(crate) const TABLES: &[Table] = &[
             "completed_at",
             "position",
             "reminders",
+            "goal_id",
             "created_at",
             "deleted",
         ],
@@ -147,6 +148,7 @@ pub(crate) const TABLES: &[Table] = &[
             "remind_at",
             "archived",
             "position",
+            "goal_id",
             "created_at",
             "deleted",
         ],
@@ -166,6 +168,16 @@ pub(crate) const TABLES: &[Table] = &[
         name: "time_entries",
         cols: &["task_id", "note", "kind", "start", "end", "planned", "created_at", "deleted"],
         required: &["kind", "start", "created_at"],
+    },
+    Table {
+        name: "goals",
+        cols: &["title", "notes", "due", "color", "completed_at", "archived", "position", "created_at", "deleted"],
+        required: &["title", "created_at"],
+    },
+    Table {
+        name: "goal_milestones",
+        cols: &["goal_id", "title", "due", "done_at", "position", "created_at", "deleted"],
+        required: &["goal_id", "title", "created_at"],
     },
 ];
 

@@ -66,6 +66,9 @@ pub struct Habit {
     /// The repeat rule in use from today on.
     pub rrule: String,
     pub created_at: String,
+    /// The goal it counts toward; set with `set_habit_goal`.
+    #[serde(default)]
+    pub goal_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -199,10 +202,11 @@ fn habit_from_row(r: &Row) -> rusqlite::Result<Habit> {
         archived: r.get(7)?,
         created_at: r.get(8)?,
         rrule: String::new(),
+        goal_id: r.get(9)?,
     })
 }
 
-const HABIT_COLS: &str = "id, name, kind, target, unit, color, remind_at, archived, created_at";
+const HABIT_COLS: &str = "id, name, kind, target, unit, color, remind_at, archived, created_at, goal_id";
 
 impl Store {
     /// Habits in order; archived ones only if asked.
@@ -432,7 +436,7 @@ impl Store {
         Ok(out)
     }
 
-    fn habit_status_on(&self, habit: Habit, day: NaiveDate) -> Result<HabitStatus> {
+    pub(crate) fn habit_status_on(&self, habit: Habit, day: NaiveDate) -> Result<HabitStatus> {
         let end = day + Duration::days(1);
         let start = day - Duration::days(HISTORY_DAYS);
         let values = self.values(&habit.id, start, end)?;
