@@ -218,6 +218,11 @@ fn goal_statuses(state: State<AppState>, include_done: bool) -> Res<Vec<tend_cor
 }
 
 #[tauri::command]
+fn goal_status(state: State<AppState>, id: String) -> Res<tend_core::GoalStatus> {
+    state.store.lock().unwrap().goal_status(&id)
+}
+
+#[tauri::command]
 fn goals_all(state: State<AppState>) -> Res<Vec<tend_core::Goal>> {
     state.store.lock().unwrap().goals(true, true)
 }
@@ -925,6 +930,7 @@ pub fn run() {
             habit_log,
             habit_days,
             goal_statuses,
+            goal_status,
             goals_all,
             goal_create,
             goal_update,

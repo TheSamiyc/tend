@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { api, List, Profile, ProfilesView, SavedFilter, SyncError } from "./api";
+import { api, Goal, List, Profile, ProfilesView, SavedFilter, SyncError } from "./api";
 import { attempt, closeDialogOf, confirmDialog, dialog, field, h, isPhone, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced, syncDetails } from "./sync";
 import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
@@ -8,6 +8,7 @@ import { renderTasks, TaskFilter } from "./tasks";
 import { filterDialog } from "./filters";
 import { renderCalendar } from "./calendar";
 import { renderHabits } from "./habits";
+import { renderGoal, renderGoals } from "./goals";
 import { loadRunning, renderTime, timerBar } from "./timer";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
@@ -16,12 +17,14 @@ import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDi
 
 export type View =
   | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "time" }
+  | { kind: "goals" } | { kind: "goal"; id: string }
   | { kind: "addon"; id: string };
 
 const state: {
   profiles: ProfilesView | null; lists: List[]; tags: string[]; filters: SavedFilter[]; view: View; navOpen: boolean;
-  syncErrors: SyncError[];
+  syncErrors: SyncError[]; goals: Goal[];
 } = {
+  goals: [],
   filters: [],
   syncErrors: [],
   profiles: null,
@@ -35,6 +38,11 @@ const app = document.getElementById("app")!;
 
 export function lists() {
   return state.lists;
+}
+
+/** Every goal, reached and archived ones too, as of the last refresh. */
+export function goals() {
+  return state.goals;
 }
 
 export function savedFilters() {
@@ -58,13 +66,15 @@ export async function reloadAddons() {
 
 /** Reload everything from the active profile and redraw. */
 export async function refresh() {
-  const [profiles, lists, tags, filters] = await Promise.all([api.profiles(), api.lists(), api.tags(), api.filters()]);
+  const [profiles, lists, tags, filters, goals] =
+    await Promise.all([api.profiles(), api.lists(), api.tags(), api.filters(), api.goalsAll()]);
   await Promise.all([loadReminderDefaults(), loadRecentReminders(), loadRunning()]);
   const switched = profiles.active !== addonsProfile;
   state.profiles = profiles;
   state.lists = lists;
   state.tags = tags;
   state.filters = filters;
+  state.goals = goals;
   // A list, tag or filter view whose list, tag or filter is gone falls back to Today.
   if (state.view.kind === "tasks") {
     const f = state.view.filter;
@@ -79,6 +89,11 @@ export async function refresh() {
   }
   notifyAddons();
   await render();
+}
+
+/** Show a view (from another module). */
+export function openView(view: View) {
+  go(view);
 }
 
 function go(view: View) {
@@ -302,6 +317,7 @@ function sidebar(): HTMLElement {
       nav("All tasks", isTasks("all"), () => go({ kind: "tasks", filter: { kind: "all" } })),
       nav("Calendar", v.kind === "calendar", () => go({ kind: "calendar" })),
       nav("Habits", v.kind === "habits", () => go({ kind: "habits" })),
+      nav("Goals", v.kind === "goals" || v.kind === "goal", () => go({ kind: "goals" })),
       nav("Time", v.kind === "time", () => go({ kind: "time" })),
       nav("Reminders", false, () => {
         // On a phone, the menu closes behind it.
@@ -365,6 +381,8 @@ async function render() {
   if (v.kind === "calendar") await renderCalendar(main);
   else if (v.kind === "habits") await renderHabits(main);
   else if (v.kind === "time") await renderTime(main);
+  else if (v.kind === "goals") await renderGoals(main);
+  else if (v.kind === "goal") await renderGoal(main, v.id);
   else if (v.kind === "tasks") await renderTasks(main, v.filter);
 }
 

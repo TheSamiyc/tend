@@ -8,6 +8,7 @@ A lightweight, local-first, open-source planner for Windows and Android.
 - **Calendar** with day, week, month and agenda views, repeating events (change one or all), optional time zones, tasks placed at their start time, drag to reschedule (mouse or pen), and `.ics` import and export
 - **Reminders** through your system's notifications: up to five per task or event, snooze, a list of the day's reminders, a summary of what you missed while tend was closed, and reminder times per profile
 - **Habits** to check off, count (glasses, pages) or time, each on its own schedule (every day, some days of the week, every few days), with streaks that only count the days a habit is due, the last week at a glance, and a reminder if it isn't done yet
+- **Goals** with milestones and a target date; tasks and habits can count toward a goal, and its progress bar fills as they get done
 - **Time tracking and focus**: start a timer from any task, type in time spent, see the week's log; focus sessions with breaks (25/5 by default, your own lengths) and a notification when each one ends, on Android too
 - **Profiles** for different parts of your life. Each profile is either *local only* (never leaves the device) or *synced* (encrypted, through a folder you choose such as Google Drive or Syncthing)
 - **Claude via MCP**, so Claude Desktop can read and edit your tasks and events. You choose which profiles Claude can see
