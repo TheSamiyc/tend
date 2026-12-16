@@ -1880,7 +1880,7 @@ for (const scheme of ["light", "dark"]) {
   });
 }
 
-for (const [width, height] of [[1200, 800], [390, 800]]) {
+for (const [width, height] of [[1200, 800], [390, 800], [320, 700]]) {
   test(`With the largest text and Roomy spacing nothing spills off a ${width}px screen`, async () => {
     const phone = width < 720;
     const page = await browser.newPage({ viewport: { width, height }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
