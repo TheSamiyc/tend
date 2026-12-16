@@ -154,8 +154,11 @@ button.square { width: var(--control); padding: 0; }
   fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
 
-.segmented { display: flex; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
-.segmented button { min-height: var(--control); padding: 0 var(--space-3); }
+/* On a narrow screen with large text, long button labels wrap instead of sticking out. */
+@media (max-width: 480px) { button.ghost, button.primary { white-space: normal; max-width: 100%; text-align: center; } }
+
+.segmented { display: flex; flex-wrap: wrap; max-width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.segmented button { min-height: var(--control); padding: 0 var(--space-3); flex: 1 0 auto; }
 .segmented button:hover { background: var(--hover); }
 .segmented button.active { background: var(--accent-fill); color: var(--on-accent); }
 
@@ -271,7 +274,8 @@ dialog::backdrop { background: var(--scrim); }
 .profile-row { display: flex; align-items: center; gap: var(--space-1); padding: 0 0 var(--space-2) var(--space-2); }
 .profile-select { flex: 1; min-width: 0; border: 0; background: transparent; font-weight: 600; padding: 0 var(--space-1); }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; box-shadow: inset 0 0 0 1px #0002; }
-.search { padding: 0 0 var(--space-2); }
+.search { padding: 0 0 var(--space-2); display: flex; gap: var(--space-1); align-items: center; }
+.search input { flex: 1; min-width: 0; }
 .search input { background: var(--bg); border-color: var(--line); }
 .section-title {
   margin: var(--space-4) 0 0; font-size: var(--text-xs); color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
@@ -288,6 +292,41 @@ dialog::backdrop { background: var(--scrim); }
   color: var(--muted); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .04em;
 }
 .sync-error { color: var(--danger); font-size: var(--text-sm); margin: 0 var(--space-3) var(--space-2); }
+
+/* -- Command bar (Ctrl+K) -- */
+dialog.command-bar { width: min(560px, calc(100vw - 24px)); margin-top: 12vh; }
+.command-box { display: flex; flex-direction: column; }
+.command-input { min-height: calc(var(--control) + var(--space-3)); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: var(--text-lg); padding: 0 var(--space-4); }
+.command-input:focus { outline: none; border-bottom-color: var(--accent-text); }
+.command-list { list-style: none; margin: 0; padding: var(--space-1); max-height: min(50vh, 420px); overflow-y: auto; }
+.command-item {
+  display: flex; align-items: center; gap: var(--space-3); min-height: var(--control); padding: 0 var(--space-3);
+  border-radius: var(--radius-sm); cursor: pointer;
+}
+.command-item[aria-selected="true"] { background: var(--accent-soft); }
+.command-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-group { color: var(--muted); font-size: var(--text-xs); }
+.command-empty { padding: var(--space-3); color: var(--muted); }
+.command-help { padding: var(--space-2) var(--space-4); border-top: 1px solid var(--line); }
+kbd {
+  font: var(--text-xs) var(--mono); padding: 1px var(--space-1); border: 1px solid var(--line-strong);
+  border-radius: 4px; color: var(--text); white-space: nowrap;
+}
+table.shortcuts { border-collapse: collapse; width: 100%; }
+table.shortcuts th, table.shortcuts td { text-align: left; padding: var(--space-2) var(--space-2) var(--space-2) 0; border-bottom: 1px solid var(--line); vertical-align: top; font-weight: normal; }
+@media (forced-colors: active) {
+  .command-item[aria-selected="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}
+
+/* -- Skip link: the first thing the keyboard reaches, shown only then -- */
+.skip-link {
+  position: fixed; top: var(--space-2); left: var(--space-2); z-index: 20; transform: translateY(-200%);
+  background: var(--accent-fill); color: var(--on-accent); padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-sm); font-weight: 600; text-decoration: none;
+}
+.skip-link:focus { transform: none; }
+main:focus { outline: none; }
+main h1:focus { outline: none; }
 
 /* -- Content -- */
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -451,9 +490,9 @@ main {
 .colors-more summary { cursor: pointer; padding-block: var(--space-2); }
 .settings-section select { max-width: 360px; }
 .settings-section .row > .field { flex: 0 1 360px; }
-.color-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-3); margin-top: var(--space-2); }
+.color-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11em), 1fr)); gap: var(--space-3); margin-top: var(--space-2); }
 .color-field { display: flex; align-items: flex-end; gap: var(--space-2); }
-.color-field .field { flex: none; }
+.color-field .field { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 
 /* Habits: a row per habit, today's control on the left, the last 7 days on the right. */
 .visually-hidden {

@@ -1789,6 +1789,284 @@ test("On a phone the Appearance page is easy to tap and the sidebar can open fro
   assert(menu.x > 300, "menu button on the right");
 });
 
+// ---- Accessibility on every screen ----
+
+/** Open each dialog tend has, check it, and close it. */
+const DIALOGS = [
+  ["settings", async (p) => p.getByRole("button", { name: "Settings", exact: true }).click()],
+  ["addons", async (p) => { await p.getByRole("button", { name: "Settings", exact: true }).click(); await p.getByRole("button", { name: "Manage addons…" }).click(); }],
+  ["reminders", async (p) => p.getByRole("button", { name: /^Reminders/ }).click()],
+  ["new list", async (p) => p.getByRole("button", { name: "New list" }).click()],
+  ["new filter", async (p) => p.getByRole("button", { name: "New filter" }).click()],
+  ["new profile", async (p) => p.getByLabel("Profile", { exact: true }).selectOption("__new")],
+  ["edit task", async (p) => p.locator(".task-body", { hasText: "Water plants" }).click()],
+  ["templates", async (p) => p.getByRole("button", { name: "Templates" }).click()],
+  ["new event", async (p) => { await p.getByRole("button", { name: "Calendar" }).click(); await p.getByRole("button", { name: "New event" }).click(); }],
+  ["calendar file", async (p) => { await p.getByRole("button", { name: "Calendar" }).click(); await p.getByRole("button", { name: "Import / export" }).click(); }],
+  ["new habit", async (p) => { await p.getByRole("button", { name: "Habits" }).click(); await p.getByRole("button", { name: "New habit" }).click(); }],
+  ["archived habits", async (p) => { await p.getByRole("button", { name: "Habits" }).click(); await p.getByRole("button", { name: "Archived…" }).click(); }],
+  ["new goal", async (p) => { await p.getByRole("button", { name: "Goals", exact: true }).click(); await p.getByRole("button", { name: "New goal" }).click(); }],
+  ["focus settings", async (p) => { await p.getByRole("button", { name: "Time", exact: true }).click(); await p.getByRole("button", { name: "Focus settings…" }).click(); }],
+  ["customize insights", async (p) => { await p.getByRole("button", { name: "Insights", exact: true }).click(); await p.getByRole("button", { name: "Customize…" }).click(); }],
+  ["save as theme", async (p) => { await openAppearance(p); await p.getByRole("button", { name: "Save as theme…" }).click(); }],
+  ["reset appearance", async (p) => { await openAppearance(p); await p.getByRole("button", { name: "Reset to default" }).click(); }],
+];
+
+for (const scheme of ["light", "dark"]) {
+  test(`Every dialog passes an accessibility check (${scheme})`, async () => {
+    const problems = [];
+    for (const [name, show] of DIALOGS) {
+      const { page, errors } = await open([], { colorScheme: scheme, reducedMotion: "reduce", viewport: { width: 1200, height: 800 } });
+      try {
+        await show(page);
+        await page.locator("dialog[open]").last().waitFor();
+        problems.push(...(await axeProblems(page, "dialog[open]")).map((x) => `${name}: ${x}`));
+        // Escape closes it and gives the keyboard back to the page.
+        const before = await page.locator("dialog[open]").count();
+        await page.keyboard.press("Escape");
+        await page.waitForFunction((n) => document.querySelectorAll("dialog[open]").length === n - 1, before, { timeout: 2000 })
+          .catch(() => problems.push(`${name}: Escape didn't close it`));
+        problems.push(...errors.map((e) => `${name}: ${e}`));
+      } catch (e) {
+        problems.push(`${name}: ${e.message.split("\n")[0]}`);
+      }
+      await page.close();
+    }
+    assert(problems.length === 0, problems.join("\n"));
+  });
+}
+
+/** Visit each main view, calling `check(name)` on each. `menu` opens the sidebar first (phones). */
+async function eachView(page, check, menu = false) {
+  const go = async (name, ready) => {
+    if (menu) await page.getByRole("button", { name: "Menu" }).click();
+    await page.getByRole("button", { name, exact: true }).click();
+    await ready();
+    await check(name);
+  };
+  await check("Today");
+  await go("Upcoming", () => page.getByRole("heading", { name: "Upcoming" }).waitFor());
+  await go("All tasks", () => page.getByLabel("Sort by").waitFor());
+  await go("Calendar", () => page.getByRole("button", { name: "Month" }).waitFor());
+  await page.getByRole("button", { name: "Week" }).click();
+  await check("Calendar week");
+  await page.getByRole("button", { name: "Agenda" }).click();
+  await page.locator(".agenda").waitFor();
+  await check("Calendar agenda");
+  await go("Habits", () => page.locator(".habit").first().waitFor());
+  await go("Goals", () => page.locator(".goal-card").first().waitFor());
+  await page.locator(".goal-card-body").first().click();
+  await page.getByRole("region", { name: "Milestones" }).waitFor();
+  await check("Goal");
+  await go("Notes", () => page.locator(".note-row").first().waitFor());
+  await page.locator(".note-row-body").first().click();
+  await page.locator(".markdown").waitFor();
+  await check("Note");
+  await go("Time", () => page.locator(".time-entry").first().waitFor());
+  await go("Insights", () => page.locator(".tile").first().waitFor());
+  await go("Assistant", () => page.getByRole("heading", { name: "Assistant" }).waitFor());
+  if (menu) await page.getByRole("button", { name: "Menu" }).click();
+  await openAppearance(page);
+  await check("Appearance");
+}
+
+for (const scheme of ["light", "dark"]) {
+  test(`On a phone every view passes an accessibility check (${scheme})`, async () => {
+    const { page, errors } = await open([], { colorScheme: scheme, reducedMotion: "reduce", viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+    const problems = [];
+    await eachView(page, async (name) => problems.push(...(await axeProblems(page)).map((x) => `${name}: ${x}`)), true);
+    assert(problems.length === 0, problems.join("\n"));
+    assert(errors.length === 0, errors.join("\n"));
+  });
+}
+
+for (const [width, height] of [[1200, 800], [390, 800], [320, 700]]) {
+  test(`With the largest text and Roomy spacing nothing spills off a ${width}px screen`, async () => {
+    const phone = width < 720;
+    const page = await browser.newPage({ viewport: { width, height }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.addInitScript(() => { window.__appearance = JSON.stringify({ base: "minimal", changes: { font: { size: 22 }, density: "roomy" } }); });
+    await page.addInitScript(mock);
+    await page.goto(`http://localhost:${PORT}/`);
+    await page.getByRole("heading", { name: "Today" }).waitFor();
+    assert(await bodyStyle(page, "fontSize") === "22px", "22px text");
+    const problems = [];
+    await eachView(page, async (name) => {
+      const spill = await page.evaluate(() => {
+        const out = [];
+        const doc = document.scrollingElement;
+        if (doc.scrollWidth > innerWidth + 1) out.push(`page is ${doc.scrollWidth}px wide`);
+        const main = document.querySelector("main");
+        // The calendar's grids scroll on their own; everything else must fit.
+        for (const el of main.querySelectorAll("button, input, select, textarea, h1, h2, p, label")) {
+          const r = el.getBoundingClientRect();
+          if (!r.width || el.closest(".month, .time-grid, [hidden]")) continue;
+          if (r.right > main.getBoundingClientRect().right + 1 || r.left < main.getBoundingClientRect().left - 1) {
+            out.push(`${el.tagName.toLowerCase()} "${(el.getAttribute("aria-label") || el.textContent).trim().slice(0, 30)}" sticks out`);
+          }
+        }
+        return [...new Set(out)].slice(0, 5);
+      });
+      problems.push(...spill.map((x) => `${name}: ${x}`));
+    }, phone);
+    assert(problems.length === 0, problems.join("\n"));
+    assert(errors.length === 0, errors.join("\n"));
+  });
+}
+
+// ---- Keyboard ----
+
+const focused = (page) => page.evaluate(() => {
+  const a = document.activeElement;
+  return `${a.tagName.toLowerCase()}|${(a.getAttribute("aria-label") || a.textContent || "").trim()}`;
+});
+
+test("The keyboard stays where it was when the page redraws", async () => {
+  const { page, errors } = await open();
+  // The first Tab reaches the skip link, which jumps to the page.
+  await page.keyboard.press("Tab");
+  assert(await focused(page) === "a|Skip to main content", await focused(page));
+  await page.keyboard.press("Enter");
+  assert(await page.evaluate(() => document.activeElement.id) === "main", "skip link moves to the page");
+  // A nav item keeps the keyboard after it opens its view, and says it's the current page.
+  await page.getByRole("button", { name: "Calendar" }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Month" }).waitFor();
+  assert(await focused(page) === "button|Calendar", await focused(page));
+  assert(await page.getByRole("button", { name: "Calendar" }).getAttribute("aria-current") === "page", "aria-current");
+  assert(await page.title() === "December 2026 · tend" || (await page.title()).endsWith(" · tend"), await page.title());
+  await page.getByRole("button", { name: "Today", exact: true }).first().focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  assert(await page.title() === "Today · tend", await page.title());
+  // Completing a task keeps the keyboard on its checkbox.
+  await page.getByLabel("Complete Water plants").focus();
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_complete"));
+  await page.waitForTimeout(200);
+  assert((await focused(page)).startsWith("input|"), `after completing: ${await focused(page)}`);
+  // Closing a task's dialog with Escape gives the keyboard back to the task.
+  await page.locator(".task-body", { hasText: "Answer email" }).focus();
+  await page.keyboard.press("Enter");
+  await page.locator("dialog[open]").waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  assert((await focused(page)).startsWith("button|Answer email"), `after the dialog: ${await focused(page)}`);
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("Calendar items move with Alt and the arrow keys", async () => {
+  const { page } = await open();
+  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  await gridSettled(page, 1);
+  const block = page.locator(".day-col .cal-item.timed", { hasText: "Write report" });
+  await block.focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.getByText('Moved "Write report".').waitFor();
+  const [down] = await calls(page, "task_update");
+  assert(down.args.input.start.endsWith("T14:15"), `15 minutes later: ${down.args.input.start}`);
+  await page.waitForTimeout(150);
+  assert((await focused(page)).includes("Write report"), `keyboard stays on the item: ${await focused(page)}`);
+  await page.keyboard.press("Alt+ArrowRight");
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "task_update").length === 2);
+  const right = (await calls(page, "task_update"))[1].args.input.start;
+  const want = new Date(); want.setDate(want.getDate() + 1);
+  assert(right.startsWith(`${want.getFullYear()}-${String(want.getMonth() + 1).padStart(2, "0")}-${String(want.getDate()).padStart(2, "0")}`), `a day later: ${right}`);
+  assert(await block.getAttribute("aria-keyshortcuts").then((k) => k.includes("Alt+ArrowLeft")), "the shortcut is announced");
+});
+
+test("The command bar finds views, actions and settings, all from the keyboard", async () => {
+  const { page, errors } = await open();
+  await page.keyboard.press("Control+k");
+  const bar = page.getByRole("combobox", { name: "Type a command or search" });
+  await bar.waitFor();
+  assert(await bar.evaluate((el) => el === document.activeElement), "the bar has the keyboard");
+  await bar.fill("cal");
+  const first = page.locator(".command-list [role=option]").first();
+  assert((await first.innerText()).startsWith("Calendar"), await first.innerText());
+  assert(await first.getAttribute("aria-selected") === "true", "first is chosen");
+  assert(await bar.getAttribute("aria-activedescendant") === await first.getAttribute("id"), "screen readers follow the choice");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Month" }).waitFor();
+  assert(await page.locator("dialog[open]").count() === 0, "the bar closes");
+  // Arrows choose; a typed phrase can become a task.
+  await page.keyboard.press("Control+k");
+  await bar.fill("buy milk");
+  await page.keyboard.press("ArrowDown");
+  const chosen = page.locator("[role=option][aria-selected=true]");
+  assert((await chosen.innerText()).startsWith('Add task "buy milk"'), await chosen.innerText());
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "New task" }).waitFor();
+  assert(await page.getByLabel("Title").inputValue() === "buy milk", "title filled in");
+  await page.keyboard.press("Escape");
+  // Nothing else matches: searching and adding are still offered.
+  await page.keyboard.press("Control+k");
+  await bar.fill("zzzz qqq");
+  const left = await page.locator(".command-list [role=option]").allInnerTexts();
+  assert(left.length === 2 && left[0].startsWith('Search for "zzzz qqq"'), left.join(" / "));
+  await page.keyboard.press("Escape");
+  assert(await page.locator("dialog[open]").count() === 0, "Escape closes the bar");
+  // Appearance from the bar.
+  await page.keyboard.press("Control+k");
+  await bar.fill("dark mode");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.documentElement.dataset.mode === "dark");
+  // The button opens it too.
+  await page.getByRole("button", { name: "Commands" }).click();
+  await bar.waitFor();
+  await bar.fill("paper");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => getComputedStyle(document.body).fontFamily.includes("Georgia"));
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("Shortcuts: new task, text size and the list of shortcuts", async () => {
+  const { page } = await open();
+  await page.keyboard.press("Control+n");
+  await page.getByRole("heading", { name: "New task" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+=");
+  await page.keyboard.press("Control+=");
+  assert(await bodyStyle(page, "fontSize") === "16px", await bodyStyle(page, "fontSize"));
+  await page.keyboard.press("Control+-");
+  assert(await bodyStyle(page, "fontSize") === "15px", await bodyStyle(page, "fontSize"));
+  await page.keyboard.press("Control+0");
+  assert(await bodyStyle(page, "fontSize") === "14px", await bodyStyle(page, "fontSize"));
+  // The text size change is said out loud.
+  await page.waitForFunction(() => [...document.querySelectorAll("[role=status]")].some((s) => s.textContent.includes("Text size 14")));
+  await page.keyboard.press("Control+k");
+  await page.locator(".command-input").fill("keyboard");
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Keyboard shortcuts" }).waitFor();
+  assert(await page.locator("dialog[open] kbd", { hasText: "Ctrl+K" }).count() === 1, "lists Ctrl+K");
+});
+
+for (const scheme of ["light", "dark"]) {
+  test(`The command bar passes an accessibility check (${scheme})`, async () => {
+    const { page } = await open([], { colorScheme: scheme, reducedMotion: "reduce" });
+    await page.keyboard.press("Control+k");
+    await page.locator(".command-input").fill("new");
+    const problems = await axeProblems(page, "dialog[open]");
+    assert(problems.length === 0, problems.join(" | "));
+  });
+}
+
+test("Commands come from every part of the app and are ranked by title", async () => {
+  const { page } = await open();
+  const r = await page.evaluate(async () => {
+    const c = await import("/src/commands.ts");
+    c.registerCommands("test", (q) => [{ id: "t1", title: "Water the garden", group: "Test", keywords: "plants", run() {} }, ...(q ? [{ id: "t2", title: `Echo ${q}`, group: "Test", run() {} }] : [])]);
+    const titles = (q) => c.findCommands(q).map((x) => x.title);
+    return { plants: titles("plants"), water: titles("wat")[0], echo: titles("hello").includes("Echo hello"), all: c.allCommands().length };
+  });
+  assert(r.plants.includes("Water the garden"), "keywords find it");
+  assert(r.water === "Water the garden", `title start ranks first: ${r.water}`);
+  assert(r.echo, "commands can depend on what's typed");
+  assert(r.all > 25, `the app registers its commands: ${r.all}`);
+});
+
 let failed = 0;
 // UI_TESTS=word runs only the tests whose name contains it.
 const only = process.env.UI_TESTS?.toLowerCase();

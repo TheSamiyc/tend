@@ -264,3 +264,51 @@ export function rangeField(
     h("label", { for: id }, label),
     h("div", { class: "range-row" }, input, out));
 }
+
+// ---- keyboard focus across redraws ----
+
+/** What a control is, as far as a person can tell: its kind and its name. */
+function focusSignature(el: HTMLElement): { selector: string; label: string } {
+  const cls = el.classList[0];
+  const selector = el.tagName.toLowerCase() + (cls ? `.${CSS.escape(cls)}` : "");
+  return { selector, label: focusLabel(el) };
+}
+
+function focusLabel(el: HTMLElement): string {
+  return (el.dataset.key ?? el.getAttribute("aria-label") ?? el.getAttribute("name") ?? el.textContent ?? "").trim().slice(0, 80);
+}
+
+/**
+ * Remember which control has the keyboard before a redraw replaces it, and
+ * put the keyboard on the same control afterwards (same kind, same name).
+ * If it is gone (a completed task left the list), `fallback` gets it, so the
+ * keyboard never drops back to the start of the page.
+ */
+export function keepFocus(): (fallback?: () => HTMLElement | null | undefined) => void {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || el === document.body || el.closest("dialog")) return () => {};
+  const sig = focusSignature(el);
+  const matches = () => [...document.querySelectorAll<HTMLElement>(sig.selector)].filter((e) => focusLabel(e) === sig.label);
+  const index = Math.max(0, matches().indexOf(el));
+  const caret = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? [el.selectionStart, el.selectionEnd] : null;
+  return (fallback) => {
+    const now = document.activeElement;
+    if (now && now !== document.body && now.isConnected) return;
+    const found = matches();
+    const target = found[Math.min(index, found.length - 1)] ?? fallback?.();
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    if (caret && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value) {
+      try { target.setSelectionRange(caret[0], caret[1]); } catch { /* not a text field */ }
+    }
+  };
+}
+
+let announcer: HTMLElement | null = null;
+/** Say something to screen readers without showing it (a polite live region). */
+export function announce(text: string) {
+  announcer ??= document.body.appendChild(h("div", { class: "visually-hidden", role: "status", "aria-live": "polite" }));
+  // Cleared first, so the same words twice are still read.
+  announcer.textContent = "";
+  setTimeout(() => { if (announcer) announcer.textContent = text; }, 50);
+}

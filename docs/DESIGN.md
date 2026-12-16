@@ -35,6 +35,13 @@ spacing.
   tests measure this on a phone-sized screen.
 - **Focus is always visible** from the keyboard, as a 2px ring in the accent
   color.
+- **Focus never gets lost.** Views redraw on every change, so `render()` keeps
+  the focused control (see `keepFocus` in `src/dom.ts`). Give a repeated
+  control a `data-key` or `aria-label` so it can be found again.
+- **Everything can be done from the keyboard.** Anything done by dragging has a
+  key alternative. Actions people look for go in the command bar: register them
+  with `registerCommands(source, () => commands)` from `src/commands.ts`.
+- See [ACCESSIBILITY.md](ACCESSIBILITY.md) for what is tested and what is not.
 - **Motion is short and optional.** Transitions are 160ms. All motion stops
   when the system asks for reduced motion.
 - **Windows contrast themes work.** Under `forced-colors`, selected items use
