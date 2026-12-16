@@ -170,6 +170,48 @@ pub(crate) struct Connection {
     /// Only for `Custom`: the server's address, e.g. http://localhost:11434/v1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Set when the person chose to sync this connection and its key through
+    /// a synced profile's (encrypted) sync folder. Off unless they turn it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<KeySync>,
+}
+
+/// When a change was made, and on which device: the latest change wins.
+/// Ordered by time, then device id, so every device picks the same one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Stamp {
+    at: String,
+    device: String,
+}
+
+impl Stamp {
+    /// A new stamp for a change on `device`, later than `after` even if this
+    /// device's clock is behind the device that made `after`.
+    fn next(after: Option<&Stamp>, device: &str) -> Stamp {
+        let now = chrono::Utc::now();
+        let at = match after.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s.at).ok()) {
+            Some(prev) if prev >= now => prev.to_utc() + chrono::Duration::milliseconds(1),
+            _ => now,
+        };
+        Stamp { at: at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(), device: device.to_string() }
+    }
+}
+
+/// Which profile's sync folder carries a connection, and its last change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeySync {
+    pub profile: String,
+    stamp: Stamp,
+}
+
+/// A connection that stopped syncing through `profile`: removed, or just
+/// no longer shared. Kept so other devices hear about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Tomb {
+    id: String,
+    profile: String,
+    stamp: Stamp,
+    removed: bool,
 }
 
 impl Connection {
@@ -191,6 +233,8 @@ struct Connections {
     active: Option<String>,
     #[serde(default)]
     connections: Vec<Connection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tombs: Vec<Tomb>,
 }
 
 impl Connections {
@@ -212,6 +256,7 @@ impl Connections {
                         name: "Claude".into(),
                         model: Provider::Anthropic.models()[0].0.into(),
                         base_url: None,
+                        sync: None,
                     });
                     c.active = Some(LEGACY_ID.into());
                     c.save(dir)?;
@@ -237,10 +282,28 @@ impl Connections {
         self.active.as_deref().and_then(|id| self.get(id).ok()).or(self.connections.first())
     }
 
+    /// A new id, unique across devices too (connections can sync).
+    /// The latest stamp this device knows for `id` in `profile`'s folder.
+    fn stamp_in(&self, id: &str, profile: &str) -> Option<&Stamp> {
+        let synced =
+            self.connections.iter().find(|c| c.id == id).and_then(|c| c.sync.as_ref()).filter(|s| s.profile == profile);
+        let tomb = self.tombs.iter().find(|t| t.id == id && t.profile == profile).map(|t| &t.stamp);
+        synced.map(|s| &s.stamp).into_iter().chain(tomb).max()
+    }
+
+    fn set_tomb(&mut self, id: &str, profile: &str, stamp: Stamp, removed: bool) {
+        self.tombs.retain(|t| !(t.id == id && t.profile == profile));
+        self.tombs.push(Tomb { id: id.into(), profile: profile.into(), stamp, removed });
+    }
+
     fn new_id(&self) -> String {
+        use std::hash::{BuildHasher, Hasher};
         let mut n = chrono::Utc::now().timestamp_millis();
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+        let salt = h.finish() & 0xffff_ffff;
         loop {
-            let id = format!("c{n}");
+            let id = format!("c{n}-{salt:08x}");
             if !self.connections.iter().any(|c| c.id == id) {
                 return id;
             }
@@ -257,11 +320,22 @@ pub(crate) struct ConnectionInput {
     name: String,
     model: String,
     base_url: Option<String>,
+    /// The synced profile whose folder carries this connection and its key,
+    /// or none to keep it on this device only.
+    #[serde(default)]
+    sync_profile: Option<String>,
 }
 
 /// Adds or changes a connection, and saves `key` for it when given.
-/// Returns its id. A new connection is put in use.
-fn save_connection(dir: &Path, c: &mut Connections, input: ConnectionInput, key: Option<&str>) -> R<String> {
+/// Returns its id. A new connection is put in use. `device`: this device's
+/// id, for the stamps of synced connections.
+fn save_connection(
+    dir: &Path,
+    c: &mut Connections,
+    input: ConnectionInput,
+    key: Option<&str>,
+    device: &str,
+) -> R<String> {
     let key = key.map(str::trim).filter(|k| !k.is_empty()).map(clean_key).transpose()?;
     let name = match input.name.trim() {
         "" => input.provider.short_name().to_string(),
@@ -290,7 +364,19 @@ fn save_connection(dir: &Path, c: &mut Connections, input: ConnectionInput, key:
     if let Some(k) = &key {
         store::set(dir, &account(&id), k)?;
     }
-    let conn = Connection { id: id.clone(), provider: input.provider, name, model, base_url };
+    // Sync: a stamp for this change in the folder it goes to, and word to
+    // the folder it leaves that it no longer goes there.
+    let before = c.connections.iter().find(|x| x.id == id).and_then(|x| x.sync.clone());
+    if let Some(old) = before.filter(|old| input.sync_profile.as_deref() != Some(old.profile.as_str())) {
+        let stamp = Stamp::next(Some(&old.stamp), device);
+        c.set_tomb(&id, &old.profile, stamp, false);
+    }
+    let sync = input.sync_profile.map(|profile| {
+        let stamp = Stamp::next(c.stamp_in(&id, &profile), device);
+        c.tombs.retain(|t| !(t.id == id && t.profile == profile));
+        KeySync { profile, stamp }
+    });
+    let conn = Connection { id: id.clone(), provider: input.provider, name, model, base_url, sync };
     match c.connections.iter_mut().find(|x| x.id == id) {
         Some(x) => *x = conn,
         None => {
@@ -302,14 +388,188 @@ fn save_connection(dir: &Path, c: &mut Connections, input: ConnectionInput, key:
     Ok(id)
 }
 
-fn remove_connection(dir: &Path, c: &mut Connections, id: &str) -> R<()> {
-    c.get(id)?;
+/// Removes a connection and its key. A synced one is removed from the
+/// person's other devices too, at their next sync.
+fn remove_connection(dir: &Path, c: &mut Connections, id: &str, device: &str) -> R<()> {
+    if let Some(s) = c.get(id)?.sync.clone() {
+        let stamp = Stamp::next(Some(&s.stamp), device);
+        c.set_tomb(id, &s.profile, stamp, true);
+    }
+    forget(dir, c, id)?;
+    c.save(dir)
+}
+
+fn forget(dir: &Path, c: &mut Connections, id: &str) -> R<()> {
     store::delete(dir, &account(id))?;
     c.connections.retain(|x| x.id != id);
     if c.active.as_deref() == Some(id) {
         c.active = c.connections.first().map(|x| x.id.clone());
     }
-    c.save(dir)
+    Ok(())
+}
+
+// ---- syncing keys ----
+//
+// A connection the person chose to sync travels, with its key, in this
+// device's side file `keys/<device>.tend` in that profile's sync folder,
+// sealed with the folder's key (XChaCha20-Poly1305, key from the sync
+// password by Argon2id) like the planner data. Each device reads the others'
+// files after syncing the profile: for each connection the latest change
+// wins. Keys arrive in each device's own credential store.
+
+const KEYS: &str = "keys";
+const KEYS_FORMAT: u64 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SharedState {
+    Shared,
+    /// No longer synced; devices that have it keep it.
+    Unshared,
+    /// Removed everywhere.
+    Removed,
+}
+
+/// One connection in a keys file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SharedEntry {
+    id: String,
+    state: SharedState,
+    stamp: Stamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection: Option<SharedConnection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SharedConnection {
+    provider: Provider,
+    name: String,
+    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+}
+
+/// What came in through `profile`'s folder, merged into this device's
+/// connections and keys. Returns this device's keys file for that folder
+/// (none while there is nothing to share) and whether anything here changed.
+fn merge_shared(dir: &Path, c: &mut Connections, profile: &str, files: &[Value]) -> R<(Option<Value>, bool)> {
+    let mut best: std::collections::BTreeMap<String, SharedEntry> = std::collections::BTreeMap::new();
+    for file in files {
+        if file["format"].as_u64().unwrap_or(0) != KEYS_FORMAT {
+            continue; // from a newer tend: left alone
+        }
+        for e in file["entries"].as_array().into_iter().flatten() {
+            let Ok(e) = serde_json::from_value::<SharedEntry>(e.clone()) else { continue };
+            if best.get(&e.id).is_none_or(|b| e.stamp > b.stamp) {
+                best.insert(e.id.clone(), e);
+            }
+        }
+    }
+    let mut changed = false;
+    for (id, e) in best {
+        if c.stamp_in(&id, profile).is_some_and(|mine| *mine >= e.stamp) {
+            continue;
+        }
+        let here = c.connections.iter().position(|x| x.id == id);
+        let synced_here = here.is_some_and(|i| c.connections[i].sync.as_ref().is_some_and(|s| s.profile == profile));
+        match (e.state, e.connection) {
+            (SharedState::Shared, Some(s)) => {
+                // Checked like the person's own input: another device wrote it.
+                let Ok(model) = clean_model(&s.model) else { continue };
+                let base_url = match s.provider {
+                    Provider::Custom => match clean_base_url(s.base_url.as_deref().unwrap_or("")) {
+                        Ok(u) => Some(u),
+                        Err(_) => continue,
+                    },
+                    _ => None,
+                };
+                let key = match s.key.as_deref().map(clean_key).transpose() {
+                    Ok(k) => k,
+                    Err(_) => continue,
+                };
+                let name = match s.name.trim() {
+                    "" => s.provider.short_name().to_string(),
+                    n => n.chars().take(60).collect(),
+                };
+                if let Some(k) = &key {
+                    if store::get(dir, &account(&id))?.as_deref() != Some(k) {
+                        store::set(dir, &account(&id), k)?;
+                    }
+                }
+                let sync = Some(KeySync { profile: profile.into(), stamp: e.stamp });
+                let conn = Connection { id: id.clone(), provider: s.provider, name, model, base_url, sync };
+                match here {
+                    Some(i) => c.connections[i] = conn,
+                    None => c.connections.push(conn),
+                }
+                if c.active.is_none() {
+                    c.active = Some(id.clone());
+                }
+                c.tombs.retain(|t| !(t.id == id && t.profile == profile));
+            }
+            (SharedState::Shared, None) => continue,
+            (state, _) => {
+                if synced_here {
+                    if state == SharedState::Removed {
+                        forget(dir, c, &id)?;
+                    } else if let Some(i) = here {
+                        c.connections[i].sync = None;
+                    }
+                }
+                c.set_tomb(&id, profile, e.stamp, state == SharedState::Removed);
+            }
+        }
+        changed = true;
+    }
+    if changed {
+        c.save(dir)?;
+    }
+
+    let mut entries = Vec::new();
+    for x in c.connections.iter().filter(|x| x.sync.as_ref().is_some_and(|s| s.profile == profile)) {
+        entries.push(SharedEntry {
+            id: x.id.clone(),
+            state: SharedState::Shared,
+            stamp: x.sync.as_ref().map(|s| s.stamp.clone()).unwrap_or_else(|| Stamp::next(None, "")),
+            connection: Some(SharedConnection {
+                provider: x.provider,
+                name: x.name.clone(),
+                model: x.model.clone(),
+                base_url: x.base_url.clone(),
+                key: store::get(dir, &account(&x.id))?,
+            }),
+        });
+    }
+    for t in c.tombs.iter().filter(|t| t.profile == profile) {
+        let state = if t.removed { SharedState::Removed } else { SharedState::Unshared };
+        entries.push(SharedEntry { id: t.id.clone(), state, stamp: t.stamp.clone(), connection: None });
+    }
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    let own = (!entries.is_empty()).then(|| serde_json::json!({ "format": KEYS_FORMAT, "entries": entries }));
+    Ok((own, changed))
+}
+
+/// After a profile synced: brings in the connections other devices share
+/// through its folder, and writes this device's keys file there. Returns
+/// whether that file was written (Android copies it out) and the other
+/// devices' files that couldn't be read.
+pub(crate) fn sync_keys(state: &AppState, ai: &AiState, job: &tend_core::SyncJob) -> R<(bool, Vec<String>)> {
+    let _file = ai.file.lock().unwrap();
+    sync_keys_at(&state.data_dir, job)
+}
+
+fn sync_keys_at(dir: &Path, job: &tend_core::SyncJob) -> R<(bool, Vec<String>)> {
+    let (files, problems) = job.read_side(KEYS).map_err(|e| e.to_string())?;
+    let files: Vec<Value> = files.into_iter().map(|(_, v)| v).collect();
+    let mut c = Connections::load(dir)?;
+    let own = merge_shared(dir, &mut c, &job.profile_id, &files)?.0;
+    let written = match own {
+        Some(v) => job.write_side(KEYS, &v).map_err(|e| e.to_string())?,
+        None => false,
+    };
+    Ok((written, problems))
 }
 
 // ---- the request ----
@@ -410,6 +670,8 @@ pub(crate) struct AiStatus {
     /// Where keys are kept, for the settings text.
     key_store: String,
     providers: Vec<ProviderView>,
+    /// Synced profiles, whose folders can carry keys: (id, name).
+    sync_profiles: Vec<(String, String)>,
     /// A conversation is waiting for the person to allow or decline changes.
     waiting: bool,
 }
@@ -435,6 +697,15 @@ pub(crate) fn ai_status(state: State<AppState>, ai: State<AiState>) -> R<AiStatu
         active: c.active().map(|x| x.id.clone()),
         connections,
         key_store: store::name().to_string(),
+        sync_profiles: state
+            .profiles
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .filter(|p| p.sync == tend_core::SyncMode::Synced)
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect(),
         providers: Provider::ALL
             .iter()
             .map(|&p| ProviderView {
@@ -460,19 +731,46 @@ pub(crate) fn ai_connection_save(
     connection: ConnectionInput,
     key: Option<String>,
 ) -> R<String> {
-    let _file = ai.file.lock().unwrap();
-    let mut c = Connections::load(&state.data_dir)?;
-    save_connection(&state.data_dir, &mut c, connection, key.as_deref())
+    let device = {
+        let mgr = state.profiles.lock().unwrap();
+        if let Some(p) = &connection.sync_profile {
+            if mgr.get(p).map_err(|e| e.to_string())?.sync != tend_core::SyncMode::Synced {
+                return Err("Keys can only sync through a profile that is synced.".into());
+            }
+        }
+        mgr.device_id().to_string()
+    };
+    let syncs = {
+        let _file = ai.file.lock().unwrap();
+        let mut c = Connections::load(&state.data_dir)?;
+        let was = connection.id.as_deref().and_then(|id| c.get(id).ok()).is_some_and(|x| x.sync.is_some());
+        let syncs = was || connection.sync_profile.is_some();
+        let id = save_connection(&state.data_dir, &mut c, connection, key.as_deref(), &device)?;
+        (id, syncs)
+    };
+    if syncs.1 {
+        // Sync soon, so the other devices get it.
+        state.changed();
+    }
+    Ok(syncs.0)
 }
 
 #[tauri::command]
 pub(crate) fn ai_connection_remove(state: State<AppState>, ai: State<AiState>, id: String) -> R<()> {
-    let _file = ai.file.lock().unwrap();
-    let mut c = Connections::load(&state.data_dir)?;
-    remove_connection(&state.data_dir, &mut c, &id)?;
+    let device = state.profiles.lock().unwrap().device_id().to_string();
+    let synced = {
+        let _file = ai.file.lock().unwrap();
+        let mut c = Connections::load(&state.data_dir)?;
+        let synced = c.get(&id)?.sync.is_some();
+        remove_connection(&state.data_dir, &mut c, &id, &device)?;
+        synced
+    };
     let mut convo = ai.convo.lock().unwrap();
     if convo.as_ref().is_some_and(|o| o.connection == id) {
         *convo = None;
+    }
+    if synced {
+        state.changed();
     }
     Ok(())
 }
@@ -603,6 +901,7 @@ mod tests {
             name: String::new(),
             model: model.into(),
             base_url: None,
+            sync_profile: None,
         }
     }
 
@@ -625,12 +924,18 @@ mod tests {
         assert!(!Connections::path(d).exists(), "nothing written until something is saved");
 
         // A new connection needs its key; the key goes to the key store, not ai.json.
-        let err = save_connection(d, &mut c, input(None, Provider::OpenAi, "gpt-6.2-sol"), None).unwrap_err();
+        let err = save_connection(d, &mut c, input(None, Provider::OpenAi, "gpt-6.2-sol"), None, "dev-a").unwrap_err();
         assert!(err.contains("API key"), "{err}");
-        let gpt = save_connection(d, &mut c, input(None, Provider::OpenAi, "gpt-6.2-sol"), Some("sk-openai")).unwrap();
-        let or =
-            save_connection(d, &mut c, input(None, Provider::OpenRouter, "~openai/gpt-sol-latest"), Some(" sk-or-1 "))
-                .unwrap();
+        let gpt = save_connection(d, &mut c, input(None, Provider::OpenAi, "gpt-6.2-sol"), Some("sk-openai"), "dev-a")
+            .unwrap();
+        let or = save_connection(
+            d,
+            &mut c,
+            input(None, Provider::OpenRouter, "~openai/gpt-sol-latest"),
+            Some(" sk-or-1 "),
+            "dev-a",
+        )
+        .unwrap();
         assert_ne!(gpt, or);
         let c2 = Connections::load(d).unwrap();
         assert_eq!(c2.active().unwrap().id, or, "a new connection is put in use");
@@ -648,7 +953,7 @@ mod tests {
         // Changing the model keeps the key; a connection can't change service.
         let mut edit = input(Some(&gpt), Provider::OpenAi, "gpt-6-luna");
         edit.name = "Cheap GPT".into();
-        save_connection(d, &mut c, edit, None).unwrap();
+        save_connection(d, &mut c, edit, None, "dev-a").unwrap();
         assert_eq!(store::get(d, &account(&gpt)).unwrap().as_deref(), Some("sk-openai"));
         let c2 = Connections::load(d).unwrap();
         assert_eq!(
@@ -656,14 +961,15 @@ mod tests {
             ("gpt-6-luna", "Cheap GPT")
         );
         assert_eq!(c2.active.as_deref(), Some(or.as_str()), "editing doesn't switch");
-        assert!(save_connection(d, &mut c, input(Some(&gpt), Provider::Anthropic, "claude-opus-5-5"), None).is_err());
-        assert!(save_connection(d, &mut c, input(None, Provider::OpenAi, "gpt 6"), Some("k")).is_err());
+        assert!(save_connection(d, &mut c, input(Some(&gpt), Provider::Anthropic, "claude-opus-5-5"), None, "dev-a")
+            .is_err());
+        assert!(save_connection(d, &mut c, input(None, Provider::OpenAi, "gpt 6"), Some("k"), "dev-a").is_err());
 
         // A custom server: address required, key optional, plain http only locally.
         let mut custom = input(None, Provider::Custom, "llama3.3");
-        assert!(save_connection(d, &mut c, custom_with(&custom, "http://10.0.0.2:11434/v1"), None).is_err());
+        assert!(save_connection(d, &mut c, custom_with(&custom, "http://10.0.0.2:11434/v1"), None, "dev-a").is_err());
         custom.base_url = Some("http://localhost:11434/v1/".into());
-        let local = save_connection(d, &mut c, custom, None).unwrap();
+        let local = save_connection(d, &mut c, custom, None, "dev-a").unwrap();
         let c2 = Connections::load(d).unwrap();
         assert_eq!(
             c2.get(&local).unwrap().url("/chat/completions").unwrap(),
@@ -672,12 +978,12 @@ mod tests {
         assert_eq!(c2.get(&gpt).unwrap().url("/responses").unwrap(), "https://api.openai.com/v1/responses");
 
         // Removing deletes the key and moves "in use" to another connection.
-        remove_connection(d, &mut c, &local).unwrap();
+        remove_connection(d, &mut c, &local, "dev-a").unwrap();
         assert_eq!(store::get(d, &account(&local)).unwrap(), None);
         let c2 = Connections::load(d).unwrap();
         assert_eq!(c2.active().unwrap().id, gpt);
         assert_eq!(c2.connections.len(), 2);
-        assert!(remove_connection(d, &mut c, "nope").is_err());
+        assert!(remove_connection(d, &mut c, "nope", "dev-a").is_err());
     }
 
     #[cfg(not(any(windows, target_os = "android")))]
@@ -688,6 +994,7 @@ mod tests {
             name: i.name.clone(),
             model: i.model.clone(),
             base_url: Some(url.into()),
+            sync_profile: None,
         }
     }
 
@@ -707,9 +1014,140 @@ mod tests {
         assert_eq!(store::get(d, &account(&conn.id)).unwrap().as_deref(), Some("sk-ant-old"));
         // Removing it removes the old key too, and it doesn't come back.
         let mut c = c.clone();
-        remove_connection(d, &mut c, LEGACY_ID).unwrap();
+        remove_connection(d, &mut c, LEGACY_ID, "dev-a").unwrap();
         assert_eq!(store::get(d, LEGACY_ACCOUNT).unwrap(), None);
         assert!(Connections::load(d).unwrap().connections.is_empty());
+    }
+
+    #[cfg(not(any(windows, target_os = "android")))]
+    #[test]
+    fn synced_keys_reach_the_other_device_encrypted_and_latest_change_wins() {
+        use tend_core::ProfileManager;
+        let (a_dir, b_dir, cloud) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (a_dir.path(), b_dir.path());
+        let mut ma = ProfileManager::open(a).unwrap();
+        let pa = ma.active().unwrap().id.clone();
+        let folder = ma.enable_sync(&pa, cloud.path(), "correct horse battery").unwrap().sync_folder.unwrap();
+        let mut mb = ProfileManager::open(b).unwrap();
+        let pb = mb.join_sync(Path::new(&folder), "correct horse battery").unwrap().id;
+        let (ja, jb) = (ma.sync_job(&pa).unwrap().unwrap(), mb.sync_job(&pb).unwrap().unwrap());
+        let (da, db) = (ja.device_id().to_string(), jb.device_id().to_string());
+        let load = |d: &Path| Connections::load(d).unwrap();
+
+        // B has its own connection that stays on B.
+        let mut cb = load(b);
+        let mine =
+            save_connection(b, &mut cb, input(None, Provider::Anthropic, "claude-opus-5-5"), Some("sk-ant-b"), &db)
+                .unwrap();
+        // A shares its OpenRouter connection through the profile.
+        let mut ca = load(a);
+        let mut i = input(None, Provider::OpenRouter, "~openai/gpt-sol-latest");
+        i.sync_profile = Some(pa.clone());
+        let or = save_connection(a, &mut ca, i, Some("sk-or-secret"), &da).unwrap();
+        assert_eq!(sync_keys_at(a, &ja).unwrap(), (true, vec![]));
+        assert_eq!(sync_keys_at(a, &ja).unwrap(), (false, vec![]), "unchanged: not written again");
+        for f in std::fs::read_dir(Path::new(&folder).join("keys")).unwrap() {
+            let raw = std::fs::read(f.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("sk-or"), "the folder never holds a readable key");
+        }
+        assert!(std::fs::read_to_string(a.join("ai.json")).unwrap().find("sk-or").is_none());
+
+        // B gets it, key into its own store, and keeps using its own connection.
+        sync_keys_at(b, &jb).unwrap();
+        let cb = load(b);
+        let got = cb.get(&or).unwrap();
+        assert_eq!((got.provider, got.model.as_str()), (Provider::OpenRouter, "~openai/gpt-sol-latest"));
+        assert_eq!(got.sync.as_ref().unwrap().profile, pb, "B's own id for the profile");
+        assert_eq!(store::get(b, &account(&or)).unwrap().as_deref(), Some("sk-or-secret"));
+        assert_eq!(cb.active.as_deref(), Some(mine.as_str()), "arriving doesn't switch what's in use");
+        assert_eq!(cb.connections.len(), 2);
+
+        // B changes the model and the key; A takes both.
+        let mut cb = load(b);
+        let mut e = input(Some(&or), Provider::OpenRouter, "google/gemini-3.5-pro");
+        e.sync_profile = Some(pb.clone());
+        save_connection(b, &mut cb, e, Some("sk-or-new"), &db).unwrap();
+        sync_keys_at(b, &jb).unwrap();
+        sync_keys_at(a, &ja).unwrap();
+        assert_eq!(load(a).get(&or).unwrap().model, "google/gemini-3.5-pro");
+        assert_eq!(store::get(a, &account(&or)).unwrap().as_deref(), Some("sk-or-new"));
+        // A's older copy in its file doesn't undo B's change.
+        sync_keys_at(b, &jb).unwrap();
+        assert_eq!(load(b).get(&or).unwrap().model, "google/gemini-3.5-pro");
+
+        // A stops syncing it: B keeps its copy, no longer synced.
+        let mut ca = load(a);
+        save_connection(a, &mut ca, input(Some(&or), Provider::OpenRouter, "google/gemini-3.5-pro"), None, &da)
+            .unwrap();
+        sync_keys_at(a, &ja).unwrap();
+        sync_keys_at(b, &jb).unwrap();
+        let cb = load(b);
+        assert!(cb.get(&or).unwrap().sync.is_none());
+        assert_eq!(store::get(b, &account(&or)).unwrap().as_deref(), Some("sk-or-new"));
+
+        // Shared again, then removed on A: removed on B too, key and all.
+        for d in [(a, &ja, &da, &pa), (b, &jb, &db, &pb)] {
+            let mut c = load(d.0);
+            let mut s = input(Some(&or), Provider::OpenRouter, "google/gemini-3.5-pro");
+            s.sync_profile = Some(d.3.clone());
+            save_connection(d.0, &mut c, s, None, d.2).unwrap();
+            sync_keys_at(d.0, d.1).unwrap();
+        }
+        let mut ca = load(a);
+        remove_connection(a, &mut ca, &or, &da).unwrap();
+        sync_keys_at(a, &ja).unwrap();
+        sync_keys_at(b, &jb).unwrap();
+        let cb = load(b);
+        assert!(cb.get(&or).is_err(), "removed on every device");
+        assert_eq!(store::get(b, &account(&or)).unwrap(), None);
+        assert!(cb.get(&mine).is_ok() && store::get(b, &account(&mine)).unwrap().is_some(), "B's own one stays");
+        // B's next file passes the removal on, and A doesn't bring it back.
+        sync_keys_at(b, &jb).unwrap();
+        sync_keys_at(a, &ja).unwrap();
+        assert!(load(a).get(&or).is_err());
+    }
+
+    #[test]
+    fn stamps_order_and_bad_entries_are_skipped() {
+        let early = Stamp { at: "2026-12-16T10:00:00.000Z".into(), device: "z".into() };
+        let later = Stamp { at: "2026-12-16T10:00:00.001Z".into(), device: "a".into() };
+        assert!(later > early);
+        // A device whose clock is behind still makes a later stamp.
+        let future = Stamp { at: "2099-01-01T00:00:00.000Z".into(), device: "x".into() };
+        let next = Stamp::next(Some(&future), "me");
+        assert!(next > future && next.at == "2099-01-01T00:00:00.001Z", "{next:?}");
+        assert!(Stamp::next(None, "me").at.ends_with('Z'));
+
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut c = Connections::default();
+        let entry = |id: &str, model: &str, key: &str| {
+            serde_json::json!({ "id": id, "state": "shared", "stamp": { "at": "2026-12-16T10:00:00.000Z", "device": "B" },
+                "connection": { "provider": "openai", "name": "", "model": model, "key": key } })
+        };
+        let files = vec![
+            serde_json::json!({ "format": 1, "entries": [
+                entry("ok", "gpt-6.2-sol", "sk-1"),
+                entry("bad-model", "gpt 6", "sk-2"),
+                entry("bad-key", "gpt-6.2-sol", "sk 3"),
+                { "id": "odd", "state": "exploded" },
+                { "id": "custom", "state": "shared", "stamp": { "at": "2026-12-16T10:00:00.000Z", "device": "B" },
+                  "connection": { "provider": "custom", "name": "x", "model": "m", "base_url": "http://192.168.0.9/v1" } }
+            ]}),
+            serde_json::json!({ "format": 2, "entries": [entry("newer", "gpt-6.2-sol", "sk-4")] }),
+        ];
+        let (own, changed) = merge_shared(d, &mut c, "p", &files).unwrap();
+        assert!(changed);
+        let ids: Vec<&str> = c.connections.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["ok"], "only the valid entry from a known format arrives");
+        assert_eq!(c.get("ok").unwrap().name, "ChatGPT");
+        assert_eq!(c.active.as_deref(), Some("ok"), "the first connection on a device is put in use");
+        assert_eq!(own.unwrap()["entries"][0]["connection"]["key"], "sk-1");
+        let (_, changed) = merge_shared(d, &mut c, "p", &files).unwrap();
+        assert!(!changed, "already up to date");
+        let (own, _) = merge_shared(d, &mut c, "other profile", &[]).unwrap();
+        assert!(own.is_none(), "nothing to write for a folder that carries nothing");
     }
 
     /// A one-request HTTP server on this machine: answers `status` and `body`, returns what it got.

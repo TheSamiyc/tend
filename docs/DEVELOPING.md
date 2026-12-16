@@ -346,7 +346,8 @@ same tools as the MCP server (`crates/tend-mcp/src/assistant.rs`).
   (`Dialect`), so it stays with the service it started on.
 - **Connections**: service, name, model (and address for a custom server),
   saved in `<data>/ai.json` (`src-tauri/src/ai.rs`). That file is outside
-  every profile, so sync never carries it. One connection is in use;
+  every profile; only connections the person chooses to sync leave the
+  device (below). One connection is in use;
   switching is `ai_connection_use` and starts a new chat. Models are
   suggestions plus free text; "Load models" reads the service's `GET /models`
   (OpenAI's list is filtered to chat models).
@@ -357,6 +358,21 @@ same tools as the MCP server (`crates/tend-mcp/src/assistant.rs`).
   tend 0.3 (`claude-api-key`) becomes the connection `claude` the first time
   `ai.json` is missing, and the UI moves the model it kept in
   `localStorage["tend.claude.model"]` into that connection.
+- **Syncing a key** (opt-in per connection, off by default): the connection
+  names a synced profile (`sync.profile` in `ai.json`). After that profile
+  syncs, `ai::sync_keys` reads the other devices' side files
+  `<folder>/keys/<device>.tend` and writes this device's one
+  (`tend_core::sync::{read_side_files, write_side_file}`: sealed with the
+  folder key, XChaCha20-Poly1305 with the Argon2id key from the sync
+  password, rewritten only when it changes). Each entry is a connection with
+  its key, or a tombstone (`unshared`: devices keep their copy; `removed`:
+  deleted everywhere), with a stamp (UTC time to the millisecond, then
+  device id); per connection the latest stamp wins, and a local change is
+  always stamped after the one it replaces, even with a slow clock. Keys
+  arriving go into the device's own credential store; `ai.json` never holds
+  one. Entries are checked like the person's own input. Older versions of
+  tend don't look in `keys/`. On Android, `SafPlugin.pull` copies `keys/`
+  into the working copy and the app pushes its own keys file back.
 - **Which profiles**: its own switch per profile, `in_app_claude`, off for
   every profile until turned on (separate from Claude Desktop's
   `claude_access`, which is on for the first profile). `Server::in_app` sees

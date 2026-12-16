@@ -1119,7 +1119,10 @@ test("The assistant needs a connection and the profile's own switch", async () =
   await dlg.getByRole("button", { name: "Add connection…" }).click();
   dlg = page.locator("dialog[open]");
   await dlg.getByRole("heading", { name: "Add an AI connection" }).waitFor();
-  await dlg.getByText("never in tend's files or synced data").waitFor();
+  await dlg.getByText("never in tend's files.").waitFor();
+  // Keys stay on the device unless the person picks a synced profile.
+  assert(await dlg.getByLabel("Other devices").inputValue() === "", "this device only by default");
+  await dlg.getByText("never leaves it").waitFor();
   // Claude first; picking ChatGPT swaps the suggested model and the key help.
   assert(await dlg.getByLabel("Model").inputValue() === "claude-opus-5-5");
   await dlg.getByLabel("Service").selectOption("openai");
@@ -1219,6 +1222,43 @@ test("The Claude model chosen in tend 0.3 moves into its connection", async () =
   const [m] = await calls(page, "ai_connection_save");
   assert(m.args.connection.id === "claude" && m.args.connection.model === "claude-haiku-5-5" && m.args.key === null, JSON.stringify(m.args));
   assert(await page.evaluate(() => localStorage.getItem("tend.claude.model")) === null, "moved, not copied");
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("A connection syncs to other devices only when chosen, through a synced profile", async () => {
+  const { page, errors } = await openWith(() => {
+    window.__inAppClaude = true;
+    window.__aiConns = [{ id: "claude", provider: "anthropic", name: "Claude", model: "claude-opus-5-5", key_saved: true }];
+  }, { reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  await page.getByRole("button", { name: "Assistant settings…" }).click();
+  let dlg = page.locator("dialog[open]");
+  await dlg.getByRole("button", { name: "Edit Claude" }).click();
+  dlg = page.locator("dialog[open]");
+  const sync = dlg.getByLabel("Other devices");
+  const options = await sync.locator("option").allTextContents();
+  assert(options.length === 2 && options[1] === 'Sync to my other devices through "Home"', options.join(" | "));
+  await sync.selectOption({ label: 'Sync to my other devices through "Home"' });
+  await dlg.getByText("encrypted with its sync password").waitFor();
+  const a11y = await axeProblems(page, "dialog[open]");
+  assert(a11y.length === 0, a11y.join("\n"));
+  await dlg.getByRole("button", { name: "Save" }).click();
+  const [saved] = await calls(page, "ai_connection_save");
+  assert(saved.args.connection.sync_profile === "p1" && saved.args.key === null, JSON.stringify(saved.args));
+  dlg = page.locator("dialog[open]");
+  await dlg.getByText('syncs through "Home"').waitFor();
+  // Removing a synced one says it leaves the other devices too.
+  await dlg.getByRole("button", { name: "Remove Claude" }).click();
+  await page.locator("dialog[open]").getByText("and from your other devices that sync it").waitFor();
+  await page.locator("dialog[open]").getByRole("button", { name: "Cancel" }).click();
+  // Back to this device only.
+  dlg = page.locator("dialog[open]");
+  await dlg.getByRole("button", { name: "Edit Claude" }).click();
+  dlg = page.locator("dialog[open]");
+  await dlg.getByLabel("Other devices").selectOption("");
+  await dlg.getByRole("button", { name: "Save" }).click();
+  const all = await calls(page, "ai_connection_save");
+  assert(all[1].args.connection.sync_profile === null, JSON.stringify(all[1].args));
   assert(errors.length === 0, errors.join("\n"));
 });
 

@@ -67,6 +67,11 @@ fn mirror_root(state: &AppState) -> PathBuf {
     state.data_dir.join("sync-mirror")
 }
 
+/// Copy this device's files `files` (relative to the folder) out to the picked folder.
+pub fn push_files(app: &AppHandle, job: &SyncJob, remote: &SyncRemote, files: &[String]) -> Result<(), String> {
+    saf(app).push(remote, job.folder(), files, false).map_err(|e| format!("couldn't write to the sync folder: {e}"))
+}
+
 /// Run a sync job whose folder is reached through the folder picker.
 pub fn run(app: &AppHandle, job: &SyncJob, remote: &SyncRemote) -> Result<SyncReport, String> {
     let saf = saf(app);
@@ -135,9 +140,15 @@ pub fn disable(app: &AppHandle, id: &str, remove_copy: bool) -> Res<Profile> {
     };
     let folder = p.sync_folder.clone().map(PathBuf::from);
     if let (true, Some(remote), Some(folder)) = (remove_copy, &p.sync_remote, &folder) {
-        let _ = fs::remove_file(folder.join(&own));
+        // Its side files (such as shared AI keys) leave with it.
+        let device = own.trim_start_matches("devices/").to_string();
+        let mut files = vec![own];
+        files.extend(tend_core::sync::SIDE_KINDS.iter().map(|k| format!("{k}/{device}")));
+        for f in &files {
+            let _ = fs::remove_file(folder.join(f));
+        }
         saf(app)
-            .push(remote, folder, &[own], false)
+            .push(remote, folder, &files, false)
             .map_err(|e| Error::Invalid(format!("couldn't remove this device's copy from the sync folder: {e}")))?;
     }
     let p = state.profiles.lock().unwrap().disable_sync(id, remove_copy)?;
