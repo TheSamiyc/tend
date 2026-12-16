@@ -6,6 +6,7 @@
 //! ```text
 //! <folder>/sync.json              salt + password check, no data
 //! <folder>/devices/<device>.tend  one encrypted snapshot per device
+//! <folder>/keys/<device>.tend     AI connections the person chose to sync (side file)
 //! ```
 //!
 //! Each device only ever writes its own file, so the sync tool never sees
@@ -231,11 +232,17 @@ fn device_file(folder: &Path, device_id: &str) -> PathBuf {
     folder.join("devices").join(format!("{device_id}.tend"))
 }
 
-/// Delete this device's snapshot from the folder (used when a profile stops syncing).
+/// Kinds of side files (see `read_side_files`).
+pub const SIDE_KINDS: &[&str] = &["keys"];
+
+/// Delete this device's snapshot and side files from the folder (used when
+/// a profile stops syncing).
 pub fn remove_device(folder: &Path, device_id: &str) -> Result<()> {
-    let f = device_file(folder, device_id);
-    if f.exists() {
-        fs::remove_file(f)?;
+    let side = SIDE_KINDS.iter().map(|k| folder.join(k).join(format!("{device_id}.tend")));
+    for f in std::iter::once(device_file(folder, device_id)).chain(side) {
+        if f.exists() {
+            fs::remove_file(f)?;
+        }
     }
     Ok(())
 }
@@ -378,6 +385,71 @@ struct Incoming {
 
 fn decrypt_json(path: &Path, key: &SyncKey) -> Result<Json> {
     Ok(serde_json::from_slice(&key.decrypt(&fs::read(path)?)?)?)
+}
+
+// ---- side files ----
+//
+// Small encrypted files beside the snapshots, one per device:
+// `<folder>/<kind>/<device>.tend`, sealed with the folder's key like the
+// snapshots. Older versions of tend never look in these folders.
+
+fn side_dir(folder: &Path, kind: &str) -> Result<PathBuf> {
+    if kind.is_empty() || kind == "devices" || !kind.chars().all(|c| c.is_ascii_lowercase()) {
+        return Err(Error::Invalid(format!("bad side file kind {kind:?}")));
+    }
+    Ok(folder.join(kind))
+}
+
+/// The other devices' side files, by device id, and the ones that couldn't be read.
+pub type SideFiles = (Vec<(String, Json)>, Vec<String>);
+
+/// The `kind` files of the other devices in `folder`, decrypted, and a
+/// problem for each one that couldn't be read (still being written by the
+/// sync tool, damaged, or made with another password).
+pub fn read_side_files(folder: &Path, kind: &str, key: &SyncKey, own_device: &str) -> Result<SideFiles> {
+    let dir = side_dir(folder, kind)?;
+    let (mut found, mut problems) = (Vec::new(), Vec::new());
+    let mut paths: Vec<PathBuf> = match fs::read_dir(&dir) {
+        Ok(entries) => entries.map(|e| e.map(|e| e.path())).collect::<io::Result<_>>()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((found, problems)),
+        Err(e) => return Err(e.into()),
+    };
+    paths.sort();
+    for path in paths {
+        if path.extension().and_then(|e| e.to_str()) != Some("tend") {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        if stem == own_device {
+            continue;
+        }
+        match decrypt_json(&path, key) {
+            Ok(v) => found.push((stem, v)),
+            Err(e) => problems.push(format!("{kind}/{stem}.tend: {e}")),
+        }
+    }
+    Ok((found, problems))
+}
+
+/// This device's `kind` file, if there is one that can be read.
+pub fn read_own_side_file(folder: &Path, kind: &str, key: &SyncKey, device_id: &str) -> Result<Option<Json>> {
+    let path = side_dir(folder, kind)?.join(format!("{device_id}.tend"));
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(decrypt_json(&path, key).ok())
+}
+
+/// Write this device's `kind` file. Returns false, writing nothing, when it
+/// already holds `value`, so cloud tools don't upload it again and again.
+pub fn write_side_file(folder: &Path, kind: &str, key: &SyncKey, device_id: &str, value: &Json) -> Result<bool> {
+    if read_own_side_file(folder, kind, key, device_id)?.as_ref() == Some(value) {
+        return Ok(false);
+    }
+    let dir = side_dir(folder, kind)?;
+    fs::create_dir_all(&dir)?;
+    atomic_write(&dir.join(format!("{device_id}.tend")), &key.encrypt(&serde_json::to_vec(value)?)?)?;
+    Ok(true)
 }
 
 fn read_snapshot(path: &Path, key: &SyncKey) -> Result<Incoming> {
@@ -1294,5 +1366,30 @@ mod tests {
         assert!(!String::from_utf8_lossy(&raw).contains("dentist"));
         remove_device(&folder, "A").unwrap();
         assert!(!folder.join("devices/A.tend").exists());
+    }
+
+    #[test]
+    fn side_files_are_sealed_and_only_rewritten_when_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, _, key) = create_folder(dir.path(), "Home", "correct horse").unwrap();
+        let v = serde_json::json!({ "secret": "sk-very-secret" });
+        assert!(write_side_file(&folder, "keys", &key, "A", &v).unwrap());
+        assert!(!write_side_file(&folder, "keys", &key, "A", &v).unwrap(), "unchanged: not rewritten");
+        let raw = fs::read(folder.join("keys/A.tend")).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("sk-very-secret"), "encrypted");
+        assert_eq!(read_own_side_file(&folder, "keys", &key, "A").unwrap(), Some(v.clone()));
+        // Other devices see it; the device itself doesn't read its own.
+        let (found, problems) = read_side_files(&folder, "keys", &key, "B").unwrap();
+        assert_eq!((found, problems.len()), (vec![("A".to_string(), v.clone())], 0));
+        assert!(read_side_files(&folder, "keys", &key, "A").unwrap().0.is_empty());
+        // Another password can't read it, and says so.
+        let (_, _, other) = create_folder(dir.path(), "Other", "another password").unwrap();
+        let (found, problems) = read_side_files(&folder, "keys", &other, "B").unwrap();
+        assert!(found.is_empty() && problems[0].starts_with("keys/A.tend"), "{problems:?}");
+        assert!(read_side_files(&folder, "devices", &key, "B").is_err());
+        assert!(read_side_files(&folder, "../x", &key, "B").is_err());
+        assert!(read_side_files(&folder, "none", &key, "B").unwrap().0.is_empty());
+        remove_device(&folder, "A").unwrap();
+        assert!(!folder.join("keys/A.tend").exists(), "leaves with the device");
     }
 }

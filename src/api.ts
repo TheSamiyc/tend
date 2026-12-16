@@ -414,6 +414,8 @@ export interface AiConnection {
   name: string;
   model: string;
   base_url?: string;
+  /** Set when it syncs, with its key, through this profile's encrypted sync folder. */
+  sync?: { profile: string };
   key_saved: boolean;
 }
 
@@ -435,10 +437,16 @@ export interface AiStatus {
   active: string | null;
   key_store: string;
   providers: AiProvider[];
+  /** Synced profiles, whose folders can carry keys: [id, name]. */
+  sync_profiles: [string, string][];
   waiting: boolean;
 }
 
-export interface AiConnectionInput { id: string | null; provider: AiProviderId; name: string; model: string; base_url: string | null }
+export interface AiConnectionInput {
+  id: string | null; provider: AiProviderId; name: string; model: string; base_url: string | null;
+  /** The synced profile whose folder carries it and its key, or null for this device only. */
+  sync_profile: string | null;
+}
 
 export interface AiPending { id: string; tool: string; title: string; summary: string; destructive: boolean }
 export interface AiAction { title: string; summary: string; status: "done" | "declined" | "failed"; error: string | null }

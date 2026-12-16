@@ -192,6 +192,7 @@
       const ai = aiState();
       return {
         connections: ai.connections.map((c) => ({ ...c })), active: ai.active, key_store: "Windows Credential Manager", waiting: false,
+        sync_profiles: db.profiles.profiles.filter((p) => p.sync === "synced").map((p) => [p.id, p.name]),
         providers: [
           { id: "anthropic", label: "Claude (Anthropic)", short_name: "Claude", api_name: "the Claude API",
             models: [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]],
@@ -217,8 +218,9 @@
       if (!old && !key && c.provider !== "custom") throw `Paste your API key for ${names[c.provider]}.`;
       const id = c.id ?? `c${ai.connections.length + 1}`;
       const conn = { id, provider: c.provider, name: c.name || names[c.provider], model: c.model,
-        ...(c.base_url ? { base_url: c.base_url } : {}), key_saved: !!key || !!old?.key_saved };
-      if (old) Object.assign(old, conn);
+        ...(c.base_url ? { base_url: c.base_url } : {}), ...(c.sync_profile ? { sync: { profile: c.sync_profile } } : {}),
+        key_saved: !!key || !!old?.key_saved };
+      if (old) { delete old.sync; Object.assign(old, conn); }
       else { ai.connections.push(conn); ai.active = id; }
       return id;
     },

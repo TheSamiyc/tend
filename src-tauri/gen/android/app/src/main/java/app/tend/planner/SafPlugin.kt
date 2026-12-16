@@ -101,26 +101,30 @@ class SafPlugin(private val activity: Activity) : Plugin(activity) {
       val src = folder(args.getString("tree"), args.getString("sub"), create = false)
       val dir = File(args.getString("dir"))
       val own = args.getString("own") // e.g. "devices/<id>.tend": ours is never read back
-      val devicesDir = File(dir, "devices")
-      devicesDir.mkdirs()
+      val ownName = own?.substringAfterLast('/')
       val info = src.findFile("sync.json") ?: throw Exception("this isn't a tend sync folder (no sync.json)")
       copyIn(info, File(dir, "sync.json"))
-      val seen = HashSet<String>()
-      src.findFile("devices")?.listFiles()?.forEach { f ->
-        val name = f.name ?: return@forEach
-        if (!f.isFile || !name.endsWith(".tend") || "devices/$name" == own) return@forEach
-        seen.add(name)
-        val target = File(devicesDir, name)
-        // Unchanged since the last copy: skip, so a large folder isn't read every minute.
-        if (target.exists() && target.length() == f.length() && target.lastModified() == f.lastModified()) {
-          return@forEach
+      // Snapshots, and side files such as shared AI keys ("keys/<id>.tend").
+      for (sub in listOf("devices", "keys")) {
+        val local = File(dir, sub)
+        local.mkdirs()
+        val seen = HashSet<String>()
+        src.findFile(sub)?.listFiles()?.forEach { f ->
+          val name = f.name ?: return@forEach
+          if (!f.isFile || !name.endsWith(".tend") || name == ownName) return@forEach
+          seen.add(name)
+          val target = File(local, name)
+          // Unchanged since the last copy: skip, so a large folder isn't read every minute.
+          if (target.exists() && target.length() == f.length() && target.lastModified() == f.lastModified()) {
+            return@forEach
+          }
+          copyIn(f, target)
+          target.setLastModified(f.lastModified())
         }
-        copyIn(f, target)
-        target.setLastModified(f.lastModified())
-      }
-      // Devices removed from the folder are removed here too.
-      devicesDir.listFiles()?.forEach {
-        if (it.name.endsWith(".tend") && "devices/${it.name}" != own && it.name !in seen) it.delete()
+        // Devices removed from the folder are removed here too.
+        local.listFiles()?.forEach {
+          if (it.name.endsWith(".tend") && it.name != ownName && it.name !in seen) it.delete()
+        }
       }
     }
   }
