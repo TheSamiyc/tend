@@ -66,7 +66,7 @@ JSON.
   "font": { "family": "serif", "size": 15 },
   "shape": { "radius": 10 },
   "density": "comfortable",
-  "layout": { "sidebar": "left", "start": "today" }
+  "layout": { "sidebar": "left", "start": "dashboard" }
 }
 ```
 
@@ -82,7 +82,7 @@ JSON.
 | `shape.radius` | Roundness of cards, buttons and fields in pixels, 0 to 20. | `8` |
 | `density` | `"compact"`, `"comfortable"` or `"roomy"`: how much space there is between things. | `"comfortable"` |
 | `layout.sidebar` | `"left"` or `"right"`. | `"left"` |
-| `layout.start` | The page tend opens to: `today`, `upcoming`, `all`, `calendar`, `habits`, `goals`, `notes`, `time`, `insights` or `assistant`. | `today` |
+| `layout.start` | The page tend opens to: `dashboard`, `today`, `upcoming`, `all`, `calendar`, `habits`, `goals`, `notes`, `time`, `insights` or `assistant`. | `dashboard` |
 
 What the colors are for: `bg` is the page, `panel` the sidebar and quiet areas,
 `line` the dividers, `text` and `muted` the main and secondary text, and

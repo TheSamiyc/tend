@@ -19,13 +19,14 @@ import { icon } from "./icons";
 import { DEFAULT_COLOR } from "./theme";
 import { apply as applyLook, chooseTheme, currentLook, endGesture, installedThemes, loadAppearance, setProfileColor, updateAppearance } from "./appearance";
 import { renderAppearance } from "./appearance-page";
+import { addWidgetDialog, renderDashboard, resetDashboard } from "./dashboard";
 import { LIMITS, StartPage } from "./theme-file";
 import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDialog } from "./reminders";
 
 export type View =
   | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "time" }
   | { kind: "goals" } | { kind: "goal"; id: string } | { kind: "notes" } | { kind: "note"; id: string } | { kind: "insights" } | { kind: "claude" }
-  | { kind: "appearance" } | { kind: "addon"; id: string };
+  | { kind: "appearance" } | { kind: "dashboard" } | { kind: "addon"; id: string };
 
 /** The view a start page opens. */
 function startView(page: StartPage): View {
@@ -354,6 +355,7 @@ function sidebar(): HTMLElement {
       h("button", { type: "button", class: "icon", title: "Commands (Ctrl+K)", "aria-label": "Commands", "aria-keyshortcuts": "Control+K",
         onclick: () => { state.navOpen = false; openCommandBar(); } }, icon("command"))),
     h("nav", { "aria-label": "Views" },
+      nav("Dashboard", v.kind === "dashboard", () => go({ kind: "dashboard" })),
       nav("Today", isTasks("today"), () => go({ kind: "tasks", filter: { kind: "today" } })),
       nav("Upcoming", isTasks("upcoming"), () => go({ kind: "tasks", filter: { kind: "upcoming" } })),
       nav("All tasks", isTasks("all"), () => go({ kind: "tasks", filter: { kind: "all" } })),
@@ -437,6 +439,7 @@ async function render() {
   else if (v.kind === "notes") await renderNotes(main);
   else if (v.kind === "note") await renderNote(main, v.id);
   else if (v.kind === "appearance") await renderAppearance(main);
+  else if (v.kind === "dashboard") await renderDashboard(main);
   else if (v.kind === "tasks") await renderTasks(main, v.filter);
   const title = main.querySelector("h1")?.textContent?.trim() || "tend";
   document.title = title === "tend" ? "tend" : `${title} · tend`;
@@ -456,6 +459,7 @@ async function render() {
 // ---- commands (Ctrl+K) and keyboard shortcuts ----
 
 const VIEWS: [string, View, string?][] = [
+  ["Dashboard", { kind: "dashboard" }, "home widgets"],
   ["Today", { kind: "tasks", filter: { kind: "today" } }],
   ["Upcoming", { kind: "tasks", filter: { kind: "upcoming" } }],
   ["All tasks", { kind: "tasks", filter: { kind: "all" } }],
@@ -499,6 +503,8 @@ registerCommands("app", (query) => {
       : { id: "timer:start", title: "Start a timer", group: "Time", keywords: "track", run: () => startTimer("track", null).then(refresh) },
     runningTimer() ? null : { id: "timer:focus", title: "Start a focus session", group: "Time", keywords: "pomodoro", run: () => startTimer("focus", null).then(refresh) },
     { id: "settings", title: "Settings", group: "Open", keywords: "preferences options", run: () => settingsDialog() },
+    { id: "widget-add", title: "Add a widget to the Dashboard", group: "Dashboard", keywords: "widget home", run: async () => { if (state.view.kind !== "dashboard") go({ kind: "dashboard" }); await addWidgetDialog(); } },
+    { id: "widget-reset", title: "Reset the Dashboard", group: "Dashboard", keywords: "widgets home default", run: async () => { await resetDashboard(); go({ kind: "dashboard" }); } },
     { id: "appearance", title: "Appearance", group: "Open", keywords: "theme font size colors dark light look layout", run: () => go({ kind: "appearance" }) },
     { id: "profile:settings", title: "Profile settings", group: "Open", keywords: "sync", run: () => profileDialog(activeProfile()) },
     ...(state.profiles?.profiles ?? []).filter((p) => p.id !== state.profiles?.active).map((p): Command => ({

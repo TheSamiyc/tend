@@ -44,7 +44,7 @@ is merged.
   every view and dialog; keyboard flow and focus; keyboard alternative to
   calendar drag; text scaling; Ctrl+K command bar with registrable commands;
   tests for all of it.
-- [ ] **3. Dashboard and widgets.** Dashboard view and start page; widget
+- [x] **3. Dashboard and widgets.** Dashboard view and start page; widget
   architecture (config, loading, empty and error states, updates only when
   their data changes); widget picker; the built-in widgets; layout saved per
   profile.

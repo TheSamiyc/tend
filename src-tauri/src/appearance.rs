@@ -89,6 +89,38 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
+fn layouts_dir(dir: &Path) -> PathBuf {
+    dir.join("layouts")
+}
+
+/// A profile's layouts (the Dashboard, and later Today and navigation), or ""
+/// when there are none yet. Kept in `layouts/<profile id>.json`.
+pub fn load_layout(dir: &Path, profile: &str) -> String {
+    if !valid_profile(profile) {
+        return String::new();
+    }
+    match fs::read_to_string(layouts_dir(dir).join(format!("{profile}.json"))) {
+        Ok(text) if text.len() <= MAX_BYTES => text,
+        _ => String::new(),
+    }
+}
+
+/// Save a profile's layouts. They must be a JSON object.
+pub fn save_layout(dir: &Path, profile: &str, text: &str) -> Result<(), String> {
+    if !valid_profile(profile) {
+        return Err("That profile can't have a layout file.".into());
+    }
+    check_json(text)?;
+    let folder = layouts_dir(dir);
+    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    write_atomic(&folder.join(format!("{profile}.json")), text)
+}
+
+/// Profile ids are generated, but check anyway that one makes a plain file name.
+fn valid_profile(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// A theme file's name: lowercase letters, digits and dashes, so it can't
 /// reach outside the themes folder or collide with another file's case.
 pub fn valid_id(id: &str) -> bool {
@@ -134,6 +166,22 @@ mod tests {
         assert!(save(dir.path(), "{ nope").is_err());
         // A refused save leaves the old one.
         assert_eq!(load(dir.path()), r#"{"version":1}"#);
+    }
+
+    #[test]
+    fn layouts_are_per_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_layout(dir.path(), "a1"), "");
+        save_layout(dir.path(), "a1", r#"{"tend_layout":1}"#).unwrap();
+        save_layout(dir.path(), "b-2", "{}").unwrap();
+        assert_eq!(load_layout(dir.path(), "a1"), r#"{"tend_layout":1}"#);
+        assert_eq!(load_layout(dir.path(), "b-2"), "{}");
+        for bad in ["", "../a1", "a/b", "a.b"] {
+            assert!(save_layout(dir.path(), bad, "{}").is_err(), "{bad:?} should be refused");
+            assert_eq!(load_layout(dir.path(), bad), "");
+        }
+        assert!(save_layout(dir.path(), "a1", "[]").is_err());
+        assert_eq!(load_layout(dir.path(), "a1"), r#"{"tend_layout":1}"#);
     }
 
     #[test]

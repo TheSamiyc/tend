@@ -8,7 +8,7 @@ import { api, type GoalStatus, type Stats } from "./api";
 import { addDays, attempt, dialog, formatDuration, h, parseLocal, startOfDay, ymd } from "./dom";
 import { openView, profileId } from "./main";
 
-type RangeId = "week" | "month" | "quarter" | "year";
+export type RangeId = "week" | "month" | "quarter" | "year";
 const RANGES: { id: RangeId; label: string; before: string }[] = [
   { id: "week", label: "7 days", before: "the 7 days before" },
   { id: "month", label: "30 days", before: "the 30 days before" },
@@ -108,11 +108,11 @@ export function niceTop(max: number, steps: number[]): number {
   return Math.max(step * 2, steps[0] * 2);
 }
 
-const COUNT_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
-const TIME_STEPS = [5, 10, 15, 30, 60, 120, 180, 300, 600, 1200, 1800, 3000, 6000].map((m) => m * 60);
+export const COUNT_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
+export const TIME_STEPS = [5, 10, 15, 30, 60, 120, 180, 300, 600, 1200, 1800, 3000, 6000].map((m) => m * 60);
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-const dur = (seconds: number) => formatDuration(Math.round(seconds / 60));
+export const dur = (seconds: number) => formatDuration(Math.round(seconds / 60));
 
 let generation = 0;
 
@@ -212,7 +212,7 @@ function card(title: string, sub: string, body: Node): HTMLElement {
 }
 
 /** Labelled bars: shares (with a track, like a meter) or amounts scaled to the largest. */
-function rows(items: { name: string; share: number; value: string; open?: () => void }[], meter: boolean): HTMLElement {
+export function rows(items: { name: string; share: number; value: string; open?: () => void }[], meter: boolean): HTMLElement {
   return h("ul", { class: `bar-rows${meter ? " meter" : ""}` }, ...items.map((it) =>
     h("li", {},
       it.open ? h("button", { type: "button", class: "link bar-name", onclick: it.open }, it.name) : h("span", { class: "bar-name" }, it.name),
@@ -224,7 +224,7 @@ function rows(items: { name: string; share: number; value: string; open?: () => 
 interface Series { name: string; cls: string; values: number[] }
 
 /** Columns, stacked when there's more than one series, with a tooltip, arrow keys and a table view. */
-function columns(title: string, bs: Bucket[], series: Series[], fmt: (n: number) => string, steps: number[]): HTMLElement {
+export function columns(title: string, bs: Bucket[], series: Series[], fmt: (n: number) => string, steps: number[]): HTMLElement {
   const totals = bs.map((_, i) => series.reduce((n, s) => n + s.values[i], 0));
   const top = niceTop(Math.max(0, ...totals), steps);
   const readout = (i: number) => [bs[i].long, ...series.map((s) => `${s.name}: ${fmt(s.values[i])}`)];

@@ -17,6 +17,8 @@ const PATHS = {
   undo: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-4",
   // Commands: a prompt in a box.
   command: "M4 5h16v14H4zM8 10l2 2-2 2M13 14h3",
+  // More: three dots.
+  more: "M5 12h.01M12 12h.01M19 12h.01",
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
   // Appearance: a palette-like circle split in half.
   palette: "M12 3a9 9 0 1 0 0 18zM12 3a9 9 0 0 1 0 18",

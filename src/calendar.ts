@@ -13,6 +13,12 @@ type Mode = "month" | "week" | "day" | "agenda";
 let mode: Mode = "month";
 let cursor = startOfDay(new Date());
 
+/** Open the Calendar on one day (from the Dashboard's month). */
+export function showCalendarDay(day: Date) {
+  mode = "day";
+  cursor = startOfDay(day);
+}
+
 const HOUR_PX = 48;
 /** Days the agenda shows at a time. */
 const AGENDA_DAYS = 14;

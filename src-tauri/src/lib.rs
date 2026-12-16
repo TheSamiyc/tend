@@ -740,6 +740,20 @@ fn theme_delete(state: State<AppState>, id: String) -> Result<(), String> {
     appearance::delete(&state.data_dir, &id)
 }
 
+/// The open profile's layouts, as text ("" when there are none).
+#[tauri::command]
+fn layout_get(state: State<AppState>) -> Res<String> {
+    let id = state.profiles.lock().unwrap().active()?.id.clone();
+    Ok(appearance::load_layout(&state.data_dir, &id))
+}
+
+/// Save the open profile's layouts.
+#[tauri::command]
+fn layout_set(state: State<AppState>, text: String) -> Result<(), String> {
+    let id = state.profiles.lock().unwrap().active().map_err(|e| e.to_string())?.id.clone();
+    appearance::save_layout(&state.data_dir, &id, &text)
+}
+
 /// Open the themes folder in the file manager (desktop only).
 #[tauri::command]
 fn themes_open_folder(app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
@@ -1047,6 +1061,8 @@ pub fn run() {
             settings_set,
             appearance_get,
             appearance_set,
+            layout_get,
+            layout_set,
             themes_list,
             theme_write,
             theme_delete,
