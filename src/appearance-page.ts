@@ -11,6 +11,9 @@ import {
 import { addonThemeNames } from "./addons";
 import { attempt, choiceGroup, confirmDialog, dialog, field, h, isPhone, rangeField, toast, uid } from "./dom";
 import { icon } from "./icons";
+import { MAX_BOTTOM, bottomBar, changeLayout, detailsMode, type DetailsMode } from "./layout";
+import { setEditing } from "./editmode";
+import { DEFAULT_BOTTOM, refresh, resetLayout, viewChoices } from "./main";
 import {
   checkTheme, Density, FONTS, LIMITS, Mode, Palette, PALETTE_KEYS, PALETTE_LABELS, resolve, shownMode,
   SidebarSide, START_PAGES, StartPage, themeId, toFile,
@@ -89,6 +92,13 @@ function page(): (Node | null)[] {
       field("Open tend to", h("select", { name: "start", "data-key": "start", onchange: (e: Event) =>
         commit((x) => { (x.changes.layout ??= {}).start = (e.target as HTMLSelectElement).value as StartPage; }) },
         ...START_PAGES.map(([id, label]) => h("option", { value: id, selected: id === look.layout.start }, label)))),
+      choiceGroup<DetailsMode>("Task details open in", "details", [["popup", "A popup"], ["panel", "A side panel"]], detailsMode(),
+        (v) => { changeLayout((d) => ({ ...d, details: v })); }),
+      bottomBarField(),
+      h("p", { class: "hint" }, "To move, hide or rename sidebar items, and arrange the Dashboard and Today, use the pencil (Ctrl+E)."),
+      h("div", { class: "row" },
+        h("button", { class: "ghost", "data-key": "edit-layout", onclick: () => setEditing(true) }, icon("pencil"), "Edit the layout"),
+        h("button", { class: "ghost", "data-key": "reset-layout", onclick: () => resetLayout() }, "Reset the layout")),
     ]),
     section("Start over", [
       h("p", { class: "hint" }, "Resetting only changes how tend looks. Your tasks, profiles and other settings stay as they are."),
@@ -100,6 +110,23 @@ function page(): (Node | null)[] {
         } }, "Reset to default")),
     ]),
   ];
+}
+
+/** Which views the phone's bottom bar shows (this device's layout). */
+function bottomBarField(): HTMLElement {
+  const chosen = bottomBar(DEFAULT_BOTTOM);
+  const box = h("fieldset", { class: "field bottom-bar-choice" },
+    h("legend", {}, `Bottom bar on a phone (up to ${MAX_BOTTOM})`),
+    ...viewChoices().map((v) => h("label", { class: "check" },
+      h("input", { type: "checkbox", name: `bottom-${v.id}`, value: v.id, checked: chosen.includes(v.id),
+        onchange: () => {
+          const ticked = [...box.querySelectorAll<HTMLInputElement>("input:checked")].map((i) => i.value);
+          for (const i of box.querySelectorAll<HTMLInputElement>("input")) i.disabled = !i.checked && ticked.length >= MAX_BOTTOM;
+          changeLayout((d) => ({ ...d, bottom: ticked })).then(refresh);
+        } }),
+      h("span", {}, v.name))));
+  for (const i of box.querySelectorAll<HTMLInputElement>("input")) i.disabled = !i.checked && chosen.length >= MAX_BOTTOM;
+  return box;
 }
 
 function section(title: string, body: (Node | null)[]): HTMLElement {

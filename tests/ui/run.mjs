@@ -357,7 +357,7 @@ test("Filters can be saved, edited and deleted, and lists sorted", async () => {
   assert(!(await page.getByText("Water plants").isVisible()), "other task hidden");
   assert(!(await page.getByLabel("Add a task").isVisible()), "no quick-add in a filter");
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByLabel("Name").fill("Urgent");
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("heading", { name: "Urgent" }).waitFor();
@@ -1361,7 +1361,7 @@ for (const scheme of ["light", "dark"]) {
     await page.locator(".note-row-body").first().click();
     await page.locator(".markdown").waitFor();
     await check("note");
-    await page.getByRole("button", { name: "Edit" }).click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
     await page.locator(".note-editor").waitFor();
     await check("note editor");
     await page.getByRole("button", { name: "Insights", exact: true }).click();
@@ -1451,13 +1451,13 @@ test("On a phone every control is big enough to tap", async () => {
   const problems = [...await small("today")];
   await page.getByRole("button", { name: "Menu" }).click();
   problems.push(...await small("menu"));
-  await page.getByRole("button", { name: "Calendar" }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Calendar", exact: true }).click();
   problems.push(...await small("calendar"));
   await page.getByRole("button", { name: "Agenda" }).click();
   await page.locator(".agenda").waitFor();
   problems.push(...await small("agenda"));
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Habits" }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Habits", exact: true }).click();
   await page.locator(".habit").first().waitFor();
   problems.push(...await small("habits"));
   await page.getByRole("button", { name: "New habit" }).click();
@@ -1465,24 +1465,24 @@ test("On a phone every control is big enough to tap", async () => {
   problems.push(...await small("new habit"));
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Goals", exact: true }).click();
   await page.locator(".goal-card").first().waitFor();
   problems.push(...await small("goals"));
   await page.locator(".goal-card-body").first().click();
   await page.getByRole("region", { name: "Milestones" }).waitFor();
   problems.push(...await small("goal"));
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Notes", exact: true }).click();
   await page.locator(".note-row").first().waitFor();
   problems.push(...await small("notes"));
   await page.locator(".note-row-body").first().click();
   await page.locator(".markdown").waitFor();
   problems.push(...await small("note"));
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.locator(".note-editor").waitFor();
   problems.push(...await small("note editor"));
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Insights", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Insights", exact: true }).click();
   await page.locator(".tile").first().waitFor();
   problems.push(...await small("insights"));
   await page.getByRole("button", { name: "Customize…" }).click();
@@ -1493,7 +1493,7 @@ test("On a phone every control is big enough to tap", async () => {
   await page.getByRole("button", { name: "Set up the assistant…" }).waitFor();
   problems.push(...await small("assistant setup"));
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Time", exact: true }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "Time", exact: true }).click();
   await page.locator(".time-entry").first().waitFor();
   problems.push(...await small("time"));
   await page.getByRole("button", { name: "Start timer" }).click();
@@ -1783,7 +1783,7 @@ test("On a phone the Appearance page is easy to tap and the sidebar can open fro
   const { page } = await open([], { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
   await page.getByRole("button", { name: "Menu" }).click();
   await openAppearance(page);
-  const small = await page.evaluate(() => [...document.querySelectorAll("main button, main select, main input:not([type=radio]), main .choice-option, main .theme-pick")]
+  const small = await page.evaluate(() => [...document.querySelectorAll("main button, main select, main input:not([type=radio]):not([type=checkbox]), main label.check, main .choice-option, main .theme-pick")]
     .map((el) => [el.getAttribute("aria-label") || el.textContent.trim().slice(0, 20) || el.className, el.getBoundingClientRect()])
     .filter(([, r]) => r.width && r.height < 44).map(([n, r]) => `${n} ${Math.round(r.height)}`));
   assert(small.length === 0, small.join(", "));
@@ -1847,7 +1847,7 @@ for (const scheme of ["light", "dark"]) {
 async function eachView(page, check, menu = false) {
   const go = async (name, ready) => {
     if (menu) await page.getByRole("button", { name: "Menu" }).click();
-    await page.getByRole("button", { name, exact: true }).click();
+    await page.locator(".sidebar").getByRole("button", { name, exact: true }).click();
     await ready();
     await check(name);
   };
@@ -2256,6 +2256,312 @@ test("On a phone the Dashboard is one column with big enough targets", async () 
     .map((e) => [e.getAttribute("aria-label") ?? e.textContent, e.getBoundingClientRect().height])
     .filter(([, hgt]) => hgt < 44));
   assert(small.length === 0, JSON.stringify(small));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+// ---- Edit mode ----
+
+const editing = (page) => page.evaluate(() => document.documentElement.hasAttribute("data-editing"));
+const savedLayout = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("__mock.layout") ?? "{}").desktop ?? {});
+const widgetOrder = (page) => page.locator(".dash-grid [data-widget-id]").evaluateAll((els) => els.map((e) => e.dataset.widgetId));
+
+test("Edit mode turns on and off with the pencil and Ctrl+E, and widgets don't react while editing", async () => {
+  const { page, errors } = await openDashboard();
+  const pencil = page.locator(".sidebar .pencil");
+  assert(await pencil.getAttribute("aria-pressed") === "false", "off at first");
+  await page.keyboard.press("Control+e");
+  await page.getByRole("toolbar", { name: "Editing the layout" }).waitFor();
+  assert(await editing(page), "on");
+  assert(await pencil.getAttribute("aria-pressed") === "true", "pressed");
+  // A widget's insides are inert: its checkbox can't be reached or ticked.
+  assert(await widget(page, "Today's tasks").locator(".widget-body").evaluate((b) => b.inert), "inert while editing");
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const problems = await axeProblems(page);
+    assert(problems.length === 0, `${scheme}: ${problems.join("\n")}`);
+  }
+  await page.getByRole("toolbar", { name: "Editing the layout" }).getByRole("button", { name: "Done" }).click();
+  await page.waitForFunction(() => !document.querySelector(".edit-bar"));
+  assert(!(await editing(page)), "off");
+  await widget(page, "Today's tasks").getByLabel("Complete Water plants").check();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_complete"));
+  await pencil.click();
+  await page.locator(".edit-bar").waitFor();
+  await pencil.click();
+  await page.waitForFunction(() => !document.querySelector(".edit-bar"));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("In Edit mode widgets move, resize and go away from the keyboard, and Undo steps back", async () => {
+  const { page, errors } = await openDashboard();
+  await page.keyboard.press("Control+e");
+  await page.locator(".edit-bar").waitFor();
+  const timer = page.locator('.dash-grid [data-widget-id="timer"]');
+  await timer.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(() => document.querySelectorAll(".dash-grid [data-widget-id]")[3]?.dataset.widgetId === "timer");
+  assert(await page.evaluate(() => document.activeElement?.dataset.widgetId) === "timer", "the keyboard stays on the widget");
+  assert((await savedLayout(page)).dashboard.map((w) => w.id).join() === "quick-add,today,upcoming,timer,habits,month", "saved");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.waitForFunction(() => document.querySelector('[data-widget-id="timer"]')?.classList.contains("size-m"));
+  await page.keyboard.press("Delete");
+  await page.waitForFunction(() => !document.querySelector('[data-widget-id="timer"]'));
+  // The buttons do the same.
+  await page.getByRole("button", { name: "Move Month earlier" }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".dash-grid [data-widget-id]")].map((e) => e.dataset.widgetId).join() === "quick-add,today,upcoming,month,habits");
+  const bar = page.getByRole("toolbar", { name: "Editing the layout" });
+  for (let i = 0; i < 4; i++) await bar.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".dash-grid [data-widget-id]")].map((e) => e.dataset.widgetId).join() === "quick-add,today,upcoming,habits,timer,month");
+  assert(await bar.getByRole("button", { name: "Undo" }).isDisabled(), "nothing left to undo");
+  // Back to the start: no Dashboard of its own in the file, so the default one.
+  assert((await savedLayout(page)).dashboard === undefined, "undo is saved");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Widgets move and resize by dragging, with a mouse or a finger", async () => {
+  const { page, errors } = await openDashboard(() => {}, null, { hasTouch: true });
+  await page.keyboard.press("Control+e");
+  await page.locator(".edit-bar").waitFor();
+  // Mouse: drag Month's heading onto the start of the first widget.
+  const from = await page.locator('[data-widget-id="month"] .widget-head h2').boundingBox();
+  const to = await page.locator('[data-widget-id="quick-add"]').boundingBox();
+  await page.mouse.move(from.x + 10, from.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 20, to.y + 10, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector(".dash-grid [data-widget-id]")?.dataset.widgetId === "month");
+  assert(!(await page.locator("dialog[open]").count()), "the end of a drag isn't a click");
+  // Mouse: drag Habits' corner across the row to make it wide.
+  const habits = page.locator('[data-widget-id="habits"]');
+  await habits.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const corner = await habits.locator(".resize-handle").boundingBox();
+  const grid = await page.locator(".dash-grid").boundingBox();
+  await page.mouse.move(corner.x + 5, corner.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(grid.x + grid.width - 4, corner.y + 5, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('[data-widget-id="habits"]')?.classList.contains("size-l"));
+  // Finger: drag Timer before Today's tasks.
+  await page.locator('[data-widget-id="today"]').evaluate((el) => el.scrollIntoView({ block: "start" }));
+  const cdp = await page.context().newCDPSession(page);
+  const t = await page.locator('[data-widget-id="timer"] .widget-head h2').boundingBox();
+  const target = await page.locator('[data-widget-id="today"]').boundingBox();
+  const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  await touch("touchStart", t.x + 10, t.y + 5);
+  for (let i = 1; i <= 8; i++) await touch("touchMove", t.x + 10 + ((target.x + 15 - t.x - 10) * i) / 8, t.y + 5 + ((target.y + 10 - t.y - 5) * i) / 8);
+  await touch("touchEnd");
+  await page.waitForFunction(() => {
+    const ids = [...document.querySelectorAll(".dash-grid [data-widget-id]")].map((e) => e.dataset.widgetId);
+    return ids.indexOf("timer") === ids.indexOf("today") - 1;
+  });
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("A long press starts Edit mode on a touch screen", async () => {
+  const { page, errors } = await openDashboard(() => {}, null, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const cdp = await page.context().newCDPSession(page);
+  const box = await page.locator("main h1").boundingBox();
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + 20, y: box.y + 10 }] });
+  await page.waitForTimeout(800);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.locator(".edit-bar").waitFor();
+  assert(await editing(page), "on after a long press");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Restyling a kind of element in Edit mode changes all of them, keeps text readable, and Cancel puts it back", async () => {
+  const { page, errors } = await openDashboard();
+  await page.keyboard.press("Control+e");
+  await page.locator(".edit-bar").waitFor();
+  await page.locator("main h1").click();
+  const d = page.locator("dialog.style-dialog[open]");
+  await d.getByRole("heading", { name: "Style: Headings" }).waitFor();
+  await page.waitForTimeout(250);
+  const styleProblems = await axeProblems(page, "dialog[open]");
+  assert(styleProblems.length === 0, styleProblems.join("\n"));
+  await d.getByLabel("Font").selectOption("serif");
+  await d.getByLabel("Own text color").check();
+  await d.locator("input[type=color]").evaluate((el) => { el.value = "#ffee00"; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); });
+  await d.getByLabel("Text size").evaluate((el) => { el.value = "130"; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); });
+  const h1 = await page.locator("main h1").evaluate((el) => { const s = getComputedStyle(el); return { font: s.fontFamily, size: parseFloat(s.fontSize), color: s.color }; });
+  const h2 = await page.locator(".widget-head h2").first().evaluate((el) => getComputedStyle(el).fontFamily);
+  assert(/Georgia|serif/i.test(h1.font) && /Georgia|serif/i.test(h2), `serif everywhere: ${h1.font} / ${h2}`);
+  assert(h1.size > 22 * 1.25, `bigger: ${h1.size}`);
+  const ratio = await ratioOf(page, h1.color, await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
+  assert(ratio >= 4.5, `the yellow was darkened to read: ${h1.color} ${ratio}`);
+  await d.getByRole("button", { name: "Done" }).click();
+  await page.waitForTimeout(400);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("__mock.appearance")).changes.elements);
+  assert(saved.headings.font === "serif" && saved.headings.size === 130 && saved.headings.color === "#ffee00", JSON.stringify(saved));
+  // Cancel puts back what this box changed.
+  await page.locator(".sidebar").click({ position: { x: 100, y: 700 } });
+  await page.locator("dialog.style-dialog[open]").getByRole("heading", { name: "Style: Sidebar" }).waitFor();
+  await page.locator("dialog.style-dialog[open]").getByLabel("Font").selectOption("mono");
+  assert(/mono|Consolas/i.test(await page.locator(".sidebar").evaluate((el) => getComputedStyle(el).fontFamily)), "mono shows at once");
+  await page.locator("dialog.style-dialog[open]").getByRole("button", { name: "Cancel" }).click();
+  await page.waitForFunction(() => !/mono|Consolas/i.test(getComputedStyle(document.querySelector(".sidebar")).fontFamily));
+  // Restyle… in the bar is the keyboard way to every kind.
+  await page.getByRole("toolbar", { name: "Editing the layout" }).getByRole("button", { name: "Restyle…" }).click();
+  for (const kind of ["Headings", "Sidebar", "Task and habit rows", "Widgets and cards", "Buttons"]) {
+    await page.locator("dialog[open]").getByRole("radio", { name: kind }).waitFor();
+  }
+  await page.locator("dialog[open]").getByRole("button", { name: "Cancel" }).click();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Element styles in a theme file are checked, and saved with a theme", async () => {
+  const { page } = await open();
+  const r = await page.evaluate(async () => {
+    const t = await import("/src/theme-file.ts");
+    const { theme, notes } = t.checkTheme({ tend_theme: 1, elements: {
+      headings: { font: "serif", size: 400, color: "#123456", radius: 3 }, buttons: { color: "#ff0000", radius: 99 }, nope: {}, tasks: "x",
+    } });
+    const resolved = t.resolve(t.layer(t.BUILT_IN.minimal, theme));
+    const file = t.toFile(resolved, { name: "Mine" });
+    return { theme, notes, css: t.themeCss(resolved, "light"), file: file.elements };
+  });
+  assert(r.theme.elements.headings.size === 160 && r.theme.elements.headings.font === "serif", JSON.stringify(r.theme));
+  assert(r.theme.elements.buttons.radius === 20 && !r.theme.elements.buttons.color, JSON.stringify(r.theme.elements.buttons));
+  for (const bit of ["can't have its own roundness", "can't have its own color", "isn't a kind of element", '"elements.tasks" must be an object', "was changed to 160"]) {
+    assert(r.notes.some((n) => n.includes(bit)), `note about ${bit}: ${r.notes.join(" | ")}`);
+  }
+  assert(r.css.includes("main h1, main h2") && r.css.includes("--font-size: 22.4px"), r.css);
+  assert(r.file.headings.font === "serif" && r.file.buttons.radius === 20, JSON.stringify(r.file));
+});
+
+test("Today is made of blocks that can be added, moved and removed", async () => {
+  const { page, errors } = await openDashboard((l) => { window.__layout = l; }, null);
+  await page.locator(".sidebar").getByRole("button", { name: "Today", exact: true }).click();
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  // Normally Today looks as it always did.
+  await page.getByLabel("Add a task").waitFor();
+  await page.locator(".task-list").waitFor();
+  await page.keyboard.press("Control+e");
+  await page.locator(".edit-bar").waitFor();
+  await page.getByRole("button", { name: "Add to Today" }).click();
+  await page.locator("dialog[open]").getByRole("radio", { name: /^Habits/ }).check();
+  await page.locator("dialog[open]").getByRole("button", { name: "Add" }).click();
+  await page.locator('.today-blocks [data-widget="habits"]').waitFor();
+  await page.locator('.today-blocks [data-widget="habits"]').focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await page.waitForFunction(() => document.querySelector(".today-blocks [data-widget-id]")?.dataset.widget === "habits");
+  await page.getByRole("button", { name: "Remove Add a task" }).click();
+  await page.waitForFunction(() => !document.querySelector('.today-blocks [data-widget="today:quick-add"]'));
+  await page.keyboard.press("Control+e");
+  await page.waitForFunction(() => !document.querySelector(".edit-bar"));
+  await widget(page, "Habits").getByLabel("Done today: Stretch").waitFor();
+  assert(await page.getByLabel("Add a task").count() === 0, "quick add removed");
+  await page.locator(".task-list").getByText("Water plants").waitFor();
+  const today = (await savedLayout(page)).today.map((w) => w.type);
+  assert(today.join() === "habits,today:tasks", today.join());
+  // The parts can come back.
+  await page.keyboard.press("Control+e");
+  await page.getByRole("button", { name: "Add to Today" }).click();
+  await page.locator("dialog[open]").getByRole("radio", { name: /^Add a task/ }).check();
+  await page.locator("dialog[open]").getByRole("button", { name: "Add" }).click();
+  await page.locator('.today-blocks [data-widget="today:quick-add"]').waitFor();
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Sidebar views can be reordered, renamed and hidden in Edit mode", async () => {
+  const { page, errors } = await openDashboard();
+  await page.keyboard.press("Control+e");
+  const nav = page.getByRole("navigation", { name: "Views (editing)" });
+  await nav.waitFor();
+  await nav.locator('[data-nav="calendar"]').focus();
+  await page.keyboard.press("ArrowUp");
+  await page.waitForFunction(() => document.querySelectorAll(".nav-edit [data-nav]")[3]?.dataset.nav === "calendar" && document.activeElement?.dataset.nav === "calendar");
+  await page.keyboard.press("ArrowUp");
+  await page.waitForFunction(() => [...document.querySelectorAll(".nav-edit [data-nav]")].map((e) => e.dataset.nav).slice(0, 3).join() === "dashboard,today,calendar");
+  assert(await page.evaluate(() => document.activeElement?.dataset.nav) === "calendar", "the keyboard stays on the item");
+  await nav.getByRole("button", { name: "Rename Habits" }).click();
+  await page.locator("dialog[open]").getByLabel("Name in the sidebar").fill("Routines");
+  await page.locator("dialog[open]").getByRole("button", { name: "Rename" }).click();
+  await nav.getByText("Routines").waitFor();
+  await nav.getByRole("button", { name: "Hide Insights" }).click();
+  await page.waitForFunction(() => document.querySelector('[data-nav="insights"] .nav-hide')?.getAttribute("aria-pressed") === "true");
+  // Dragging the grip works too.
+  const grip = await nav.locator('[data-nav="notes"] .grip').boundingBox();
+  const first = await nav.locator('[data-nav="dashboard"]').boundingBox();
+  await page.mouse.move(grip.x + 4, grip.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 4, first.y + 2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector(".nav-edit [data-nav]")?.dataset.nav === "notes");
+  await page.keyboard.press("Control+e");
+  await page.waitForFunction(() => !document.querySelector(".edit-bar"));
+  const names = await page.getByRole("navigation", { name: "Views" }).locator(".nav-item").allInnerTexts();
+  assert(names.slice(0, 4).join() === "Notes,Dashboard,Today,Calendar", names.join());
+  assert(names.includes("Routines") && !names.includes("Habits") && !names.includes("Insights"), names.join());
+  // A hidden view is still in the command bar.
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("insights");
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Insights" }).waitFor();
+  const saved = (await savedLayout(page)).nav;
+  assert(saved.names.habits === "Routines" && saved.hidden.includes("insights") && saved.order[0] === "notes", JSON.stringify(saved));
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Reset in Edit mode puts the layout and styles back, and Undo brings them back", async () => {
+  const { page, errors } = await openDashboard((l) => {
+    window.__layout = l;
+    window.__appearance = JSON.stringify({ base: "minimal", changes: { elements: { headings: { font: "mono" } } } });
+  }, JSON.stringify({ tend_layout: 1, desktop: { dashboard: [{ id: "t", type: "timer", size: "s", config: {} }], nav: { order: ["notes"], hidden: [], names: {} } } }));
+  await page.keyboard.press("Control+e");
+  await page.getByRole("toolbar", { name: "Editing the layout" }).getByRole("button", { name: "Reset…" }).click();
+  await page.locator("dialog[open]").getByRole("radio", { name: /^Both/ }).check();
+  await page.locator("dialog[open]").getByRole("button", { name: "Reset" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".dash-grid [data-widget-id]").length === 6);
+  assert(!/mono|Consolas/i.test(await page.locator("main h1").evaluate((el) => getComputedStyle(el).fontFamily)), "headings back");
+  assert(await page.evaluate(() => document.querySelector(".nav-edit [data-nav]")?.dataset.nav) === "dashboard", "sidebar order back");
+  const bar = page.getByRole("toolbar", { name: "Editing the layout" });
+  await bar.getByRole("button", { name: "Undo" }).click();
+  await bar.getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".dash-grid [data-widget-id]").length === 1);
+  assert(/mono|Consolas/i.test(await page.locator("main h1").evaluate((el) => getComputedStyle(el).fontFamily)), "headings undone");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("Task details can open in a side panel", async () => {
+  const { page, errors } = await open();
+  await openAppearance(page);
+  await page.getByRole("radio", { name: "A side panel" }).check();
+  await page.locator(".sidebar").getByRole("button", { name: "Today", exact: true }).click();
+  await page.locator(".task-body", { hasText: "Water plants" }).click();
+  const panel = page.locator("dialog.side-panel[open]");
+  await panel.getByRole("heading", { name: "Edit task" }).waitFor();
+  const box = await panel.boundingBox();
+  const vw = page.viewportSize().width;
+  assert(Math.round(box.x + box.width) >= vw - 1 && box.height >= page.viewportSize().height - 2, `docked right, full height: ${JSON.stringify(box)}`);
+  await page.waitForTimeout(300);
+  const problems = await axeProblems(page, "dialog[open]");
+  assert(problems.length === 0, problems.join("\n"));
+  await page.keyboard.press("Escape");
+  assert((await savedLayout(page)).details === "panel", "kept");
+  assert(errors.length === 0, errors.join("; "));
+});
+
+test("On a phone a bottom bar shows the chosen views, and More opens the rest", async () => {
+  const { page, errors } = await openDashboard(() => {}, null, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const bar = page.getByRole("navigation", { name: "Main views" });
+  assert((await bar.getByRole("button").allInnerTexts()).map((x) => x.trim()).join() === "Dashboard,Today,Calendar,Habits,More", await bar.innerText());
+  assert(await bar.getByRole("button", { name: "Dashboard" }).getAttribute("aria-current") === "page", "current");
+  const r = await bar.boundingBox();
+  assert(Math.round(r.y + r.height) === 844, "at the bottom");
+  await bar.getByRole("button", { name: "Calendar" }).click();
+  await page.locator(".cal-header").waitFor();
+  await bar.getByRole("button", { name: "More" }).click();
+  await page.locator(".sidebar.open").waitFor();
+  await page.locator(".sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Change the appearance…" }).click();
+  await page.getByRole("heading", { name: "Appearance" }).waitFor();
+  await page.getByRole("group", { name: /Bottom bar on a phone/ }).getByLabel("Habits").uncheck();
+  await page.getByRole("group", { name: /Bottom bar on a phone/ }).getByLabel("Notes").check();
+  await page.waitForFunction(() => [...document.querySelectorAll(".bottom-item")].map((b) => b.textContent.trim()).join() === "Dashboard,Today,Calendar,Notes,More");
+  await bar.getByRole("button", { name: "Notes" }).click();
+  await page.getByRole("heading", { name: "Notes" }).waitFor();
   assert(errors.length === 0, errors.join("; "));
 });
 

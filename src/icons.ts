@@ -17,6 +17,11 @@ const PATHS = {
   undo: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-4",
   // Commands: a prompt in a box.
   command: "M4 5h16v14H4zM8 10l2 2-2 2M13 14h3",
+  // Pencil: Edit mode.
+  pencil: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
+  // Shown and hidden.
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  eyeOff: "M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3 3.8M6.6 6.6C3.9 8.3 2 12 2 12s4 7 10 7a9.6 9.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2",
   // More: three dots.
   more: "M5 12h.01M12 12h.01M19 12h.01",
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",

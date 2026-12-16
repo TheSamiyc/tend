@@ -11,6 +11,8 @@ import { reminderField } from "./reminders";
 import { taskTimerButton } from "./timer";
 import { goalField, saveGoalChoice } from "./goals";
 import { notesList } from "./notes";
+import { drawSurface } from "./dashboard";
+import { detailsMode } from "./layout";
 
 /** Open an event found by search: the whole event, or series. */
 function openEvent(e: CalEvent) {
@@ -162,7 +164,7 @@ export async function editTask(task: Task | null, defaults: Partial<Task> = {}) 
         asTemplate = true;
         closeDialogOf(e.currentTarget);
       } }, "Make template"))
-    : del);
+    : del, true, { panel: detailsMode() === "panel" });
 
   if (asTemplate && task) return saveAsTemplate(task);
 
@@ -449,15 +451,20 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
   const searching = filter.kind === "search";
   const found = events ?? [];
   const foundNotes = notes ?? [];
+  const list = roots.length
+    ? h("ul", { class: "task-list" }, ...roots.map((t) => taskRow(t, byParent.get(t.id) ?? [])))
+    : h("p", { class: "empty" },
+        searching ? (found.length || foundNotes.length ? "No tasks match." : "Nothing matches.")
+        : filter.kind === "today" ? "Nothing due today." : "No tasks here yet.");
+  // Today is made of blocks the person arranges in Edit mode (its quick-add and tasks, and widgets).
+  const blocks = filter.kind === "today" && !selection ? h("div", { class: "today-blocks" }) : null;
   main.replaceChildren(
     header,
-    // A new task wouldn't necessarily match a search or filter, so they have no quick-add.
-    searching || filter.kind === "filter" || selection ? "" : form,
-    roots.length
-      ? h("ul", { class: "task-list" }, ...roots.map((t) => taskRow(t, byParent.get(t.id) ?? [])))
-      : h("p", { class: "empty" },
-          searching ? (found.length || foundNotes.length ? "No tasks match." : "Nothing matches.")
-          : filter.kind === "today" ? "Nothing due today." : "No tasks here yet."),
+    ...(blocks ? [blocks] : [
+      // A new task wouldn't necessarily match a search or filter, so they have no quick-add.
+      searching || filter.kind === "filter" || selection ? "" : form,
+      list,
+    ]),
     searching && found.length ? h("h2", { class: "section-title" }, "Events") : "",
     searching && found.length
       ? h("ul", { class: "task-list" }, ...found.map((e) => h("li", { class: "task" },
@@ -473,6 +480,7 @@ export async function renderTasks(main: HTMLElement, filter: TaskFilter) {
     searching && foundNotes.length ? notesList(foundNotes, "") : "",
     selection ? bulkBar(tasks) : "",
   );
+  if (blocks) await drawSurface("today", blocks, { "today:quick-add": () => form, "today:tasks": () => list });
   if (refocusQuickAdd) {
     refocusQuickAdd = false;
     quick.focus();

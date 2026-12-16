@@ -251,6 +251,18 @@ dialog::backdrop { background: var(--scrim); }
 .dialog-form > button.ghost { align-self: flex-start; }
 .dialog-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-top: var(--space-2); }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+/* Task details as a side panel: the same dialog, docked to the side. */
+dialog.side-panel {
+  margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(30rem, 100vw);
+  border-radius: 0; border-width: 0 0 0 1px; display: flex; flex-direction: column;
+}
+dialog.side-panel[open] { animation: slide-in var(--duration) var(--ease); }
+dialog.side-panel::backdrop { background: color-mix(in srgb, var(--scrim) 40%, transparent); }
+:root[data-sidebar="right"] dialog.side-panel { margin: 0 auto 0 0; border-width: 0 1px 0 0; }
+@keyframes slide-in { from { opacity: 0; transform: translateX(16px); } }
+/* The style box in Edit mode: off to the side, page left undimmed so changes show. */
+dialog.style-dialog { margin: auto var(--space-4) var(--space-8) auto; }
+dialog.style-dialog::backdrop { background: transparent; }
 
 /* -- Toast -- */
 .toast {
@@ -626,6 +638,55 @@ button.link { color: var(--accent-text); text-decoration: underline; min-height:
 .insights { display: flex; flex-direction: column; gap: var(--space-4); transition: opacity var(--duration) var(--ease); }
 .insights.loading { opacity: .6; }
 .range-picker { align-self: flex-start; }
+/* ---- Edit mode ---- */
+.pencil.on { background: var(--accent-fill); color: var(--on-accent); }
+:root[data-editing] main, :root[data-editing] .sidebar { padding-bottom: calc(var(--control) * 2 + var(--space-6)); }
+:root[data-editing] main h1, :root[data-editing] .widget, :root[data-editing] .today-block, :root[data-editing] .nav-edit,
+:root[data-editing] .task-list, :root[data-editing] .chart-card {
+  outline: 1px dashed color-mix(in srgb, var(--accent-text) 70%, transparent); outline-offset: 3px;
+}
+:root[data-editing] main h1:hover, :root[data-editing] .widget:hover { outline-style: solid; cursor: pointer; }
+.edit-bar {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: max(var(--space-4), env(safe-area-inset-bottom)); z-index: 6;
+  display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; justify-content: center;
+  max-width: calc(100vw - 24px); padding: var(--space-2) var(--space-3);
+  background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+}
+.edit-bar-label { font-weight: 600; padding: 0 var(--space-2); }
+.widget-head:has(.edit-tools) { flex-wrap: wrap; }
+.edit-tools { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 2px; }
+.edit-tools .icon:last-child { margin-left: auto; }
+.edit-tools .size-toggle { min-width: 5.5em; }
+.grip { cursor: grab; touch-action: none; user-select: none; }
+.dragging { opacity: .85; z-index: 3; position: relative; box-shadow: var(--shadow-lg); cursor: grabbing; }
+.drop-before { box-shadow: -3px 0 0 var(--accent-fill); }
+.today-blocks .drop-before, .nav-edit .drop-before { box-shadow: 0 -3px 0 var(--accent-fill); }
+.drop-end > .add-block { box-shadow: -3px 0 0 var(--accent-fill); }
+.widget { position: relative; }
+.resize-handle {
+  position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; cursor: ew-resize; touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, var(--line-strong) 50%, var(--line-strong) 60%, transparent 60%, transparent 70%, var(--line-strong) 70%, var(--line-strong) 80%, transparent 80%);
+  border-bottom-right-radius: var(--radius);
+}
+.add-block {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: calc(var(--control) * 2.5);
+  border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--muted);
+}
+.add-block:hover { background: var(--hover); color: var(--text); }
+.today-blocks { display: grid; gap: var(--space-4); }
+.today-blocks.editing .today-block .widget-body { max-height: 14rem; overflow: hidden; }
+.today-block.plain { display: contents; }
+.nav-edit ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.nav-edit .hint { margin: 0 var(--space-2) var(--space-2); }
+.nav-edit-row { display: flex; align-items: center; gap: var(--space-1); min-height: var(--control); padding: 0 var(--space-1); border-radius: var(--radius-sm); background: var(--bg); }
+.nav-edit-row .grip { padding: 0 var(--space-1); color: var(--muted); letter-spacing: -2px; min-height: var(--control); display: inline-flex; align-items: center; }
+.nav-edit-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.nav-edit-row.hidden-view .nav-edit-name { color: var(--muted); text-decoration: line-through; }
+.nav-hide[aria-pressed="true"] { color: var(--muted); }
+
+/* ---- the phone's bottom bar (shown only on narrow screens) ---- */
+.bottom-bar { display: none; }
+
 /* ---- Dashboard ---- */
 .dash-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: var(--space-4); align-items: start; container-type: inline-size; }
 .widget { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2) var(--space-3) var(--space-3); min-width: 0; background: var(--bg); }
@@ -762,6 +823,20 @@ button.widget-item-title:hover { background: var(--hover); }
 /* ===== 4. Phones, motion, contrast themes ===== */
 
 @media (max-width: 720px) {
+  .bottom-bar {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; background: var(--panel); border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .bottom-item { flex: 1; min-height: 52px; display: flex; align-items: center; justify-content: center; gap: var(--space-1); font-size: var(--text-sm); padding: 0 var(--space-1); text-align: center; overflow-wrap: anywhere; }
+  .bottom-item.active { font-weight: 600; box-shadow: inset 0 3px 0 var(--accent-fill); }
+  main { padding-bottom: calc(52px + var(--space-6)) !important; }
+  .edit-bar { bottom: calc(52px + var(--space-2) + env(safe-area-inset-bottom)); width: calc(100vw - 16px); flex-wrap: nowrap; gap: var(--space-1); padding: var(--space-1); }
+  .edit-bar button { flex: 1 1 0; padding: 0 var(--space-1); min-width: 0; }
+  .edit-bar-label { display: none; }
+  .topbar .pencil { margin-left: auto; }
+  :root[data-sidebar="right"] .topbar .menu-toggle { order: 3; }
+  :root[data-sidebar="right"] .topbar .pencil { order: 1; margin-left: 0; }
+  :root[data-sidebar="right"] .topbar .spacer { order: 2; }
   .topbar {
     display: flex; align-items: center; padding: var(--space-1) var(--space-2) 0;
     padding-top: max(var(--space-1), env(safe-area-inset-top));

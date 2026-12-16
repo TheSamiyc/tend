@@ -16,6 +16,11 @@ assistive technology yet.
   It is a combobox with a list of options, read out as you move.
 - **Shortcuts.** Ctrl+N new task, Ctrl+= / Ctrl+- / Ctrl+0 text size, and a
   "Keyboard shortcuts" list in the command bar. On a Mac, ⌘ instead of Ctrl.
+- **Edit mode without dragging.** Ctrl+E turns it on and off. Every block
+  and sidebar view can be moved with the arrow keys or its Move buttons,
+  widgets resized with Shift+arrows or their size button, and removed with
+  Delete; "Restyle…" reaches every style box. A long press starts Edit mode on
+  a touch screen.
 - **Calendar without dragging.** On a focused calendar item, Alt+Left/Right
   moves it a day; Alt+Up/Down moves a timed item 15 minutes, or a week in the
   month view.
@@ -39,6 +44,8 @@ assistive technology yet.
 - Nothing spills off a 1200px or 390px screen with the largest text and Roomy
   spacing.
 - Tap targets on a phone are at least 44px.
+- Edit mode: axe on the page and the style box; moving, resizing and
+  removing by keyboard, mouse and touch; Undo and Reset.
 - Keyboard focus survives a redraw; the command bar works from the keyboard
   alone; shortcuts work; calendar items move with Alt+arrows.
 
