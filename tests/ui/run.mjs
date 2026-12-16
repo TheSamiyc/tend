@@ -600,6 +600,27 @@ test("Checking for updates says plainly when nothing is published", async () => 
   await page.getByText("Couldn't check for updates: http status: 500").waitFor();
 });
 
+test("An update shows what's new as formatted text", async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.__update = { version: "0.3.0", current: "0.2.0", notes: "- **Goals** with milestones\n- Notes, see [the changes](https://example.com/changes)" };
+  });
+  await page.addInitScript(mock);
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  await page.getByRole("heading", { name: "tend 0.3.0 is available" }).waitFor();
+  const notes = page.getByRole("region", { name: "What's new" });
+  assert((await notes.locator("li").count()) === 2, "one list item per change");
+  assert((await notes.locator("strong").innerText()) === "Goals", "bold is bold");
+  assert(!(await notes.innerText()).includes("**"), "no Markdown marks left over");
+  await notes.getByRole("link", { name: "the changes" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "open_link"));
+  const [c] = await calls(page, "open_link");
+  assert(c.args.url === "https://example.com/changes", JSON.stringify(c.args));
+  assert(!(await axeProblems(page)).length, JSON.stringify(await axeProblems(page)));
+});
+
 const openHabits = async (opts) => {
   const r = await open([], opts);
   await r.page.getByRole("button", { name: "Habits" }).click();

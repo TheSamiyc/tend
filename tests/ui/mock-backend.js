@@ -201,8 +201,9 @@
       actions: [{ title: "Create task", summary: "title: Buy milk · due: 2026-12-17", status: allowed.length ? "done" : "declined", error: null }],
     }),
     settings_get: () => ({ reminders: { enabled: true, event_lead_minutes: 10, day_start: "09:00" }, close_to_tray: true, autostart: false }),
-    // window.__updateError makes the check fail with that message.
-    update_check: () => { if (window.__updateError) throw window.__updateError; return null; },
+    // window.__updateError makes the check fail with that message;
+    // window.__update is the update it finds.
+    update_check: () => { if (window.__updateError) throw window.__updateError; return window.__update ?? null; },
     sync_now: () => [],
     sync_info: () => ({
       key_store: "Windows Credential Manager",

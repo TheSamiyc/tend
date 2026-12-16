@@ -27,6 +27,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The version is written in several files; they must agree.
+      - run: node scripts/version.mjs
+      - run: node --test tests/release-check.test.mjs
       # The app shell embeds the built frontend, so build it before clippy and tests.
       - run: npm run build
       - run: cargo clippy --workspace --all-targets -- -D warnings

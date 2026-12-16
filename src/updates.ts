@@ -1,7 +1,9 @@
 // New versions: a quiet check after start and twice a day, and a button in Settings.
 // Desktop installs the update itself; Android opens the new APK to install.
 import { invoke } from "@tauri-apps/api/core";
+import { api } from "./api";
 import { dialog, h, isPhone, toast } from "./dom";
+import { renderMarkdown } from "./markdown";
 
 interface UpdateInfo {
   version: string;
@@ -31,7 +33,8 @@ export async function checkForUpdates(manual: boolean) {
     h("p", {}, isPhone
       ? `You have ${update.current}. tend will download the new version. Open the download and tap Install. Your tasks and settings stay as they are.`
       : `You have ${update.current}. Updating takes a few seconds and restarts tend. Your tasks and settings stay as they are.`),
-    update.notes ? h("pre", { class: "snippet" }, update.notes) : null,
+    update.notes ? h("section", { class: "update-notes", "aria-label": "What's new", tabindex: "0" },
+      renderMarkdown(update.notes, { openLink: (url) => void api.openLink(url).catch((e) => toast(String(e))) })) : null,
   ].filter(Boolean) as Node[], isPhone ? "Download" : "Update now");
   asking = false;
   if (!ok) return;
