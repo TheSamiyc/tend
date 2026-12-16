@@ -66,6 +66,26 @@ pub fn sync_all(app: &AppHandle) -> Vec<SyncError> {
                         ),
                     });
                 }
+                // Connections the person chose to sync, with their keys.
+                match crate::ai::sync_keys(&state, &app.state::<crate::ai::AiState>(), &job) {
+                    Ok((written, problems)) => {
+                        #[cfg(target_os = "android")]
+                        if let (true, Some(remote)) = (written, &job.remote) {
+                            if let Err(e) = crate::android_sync::push_files(app, &job, remote, &[job.side_file("keys")])
+                            {
+                                errors.push(SyncError { profile: name.clone(), message: e });
+                            }
+                        }
+                        let _ = written;
+                        if !problems.is_empty() {
+                            errors.push(SyncError {
+                                profile: name.clone(),
+                                message: format!("a synced AI key couldn't be read: {}", problems.join("; ")),
+                            });
+                        }
+                    }
+                    Err(e) => errors.push(SyncError { profile: name.clone(), message: format!("AI keys: {e}") }),
+                }
                 if let Err(e) = state.profiles.lock().unwrap().mark_synced(&job.profile_id) {
                     errors.push(SyncError { profile: name, message: e.to_string() });
                 }

@@ -132,6 +132,25 @@ impl SyncJob {
     pub fn run(&self) -> Result<SyncReport> {
         Store::open(&self.db_path)?.sync_folder_named(&self.folder, &self.key, &self.device_id, &self.device_name)
     }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    /// This device's `kind` side file, relative to the folder.
+    pub fn side_file(&self, kind: &str) -> String {
+        format!("{kind}/{}.tend", self.device_id)
+    }
+
+    /// The other devices' `kind` side files (see `sync::read_side_files`).
+    pub fn read_side(&self, kind: &str) -> Result<crate::sync::SideFiles> {
+        crate::sync::read_side_files(&self.folder, kind, &self.key, &self.device_id)
+    }
+
+    /// Writes this device's `kind` side file; false if it was already up to date.
+    pub fn write_side(&self, kind: &str, value: &serde_json::Value) -> Result<bool> {
+        crate::sync::write_side_file(&self.folder, kind, &self.key, &self.device_id, value)
+    }
 }
 
 /// A place on this device to keep sync keys, such as Windows Credential

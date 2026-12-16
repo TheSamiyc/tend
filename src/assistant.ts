@@ -42,7 +42,8 @@ async function migrateLegacyModel(status: AiStatus): Promise<AiStatus> {
   localStorage.removeItem(LEGACY_MODEL_KEY);
   const c = status.connections.find((x) => x.id === "claude" && x.provider === "anthropic");
   if (!c || c.model === model) return status;
-  await attempt(() => api.aiConnectionSave({ id: c.id, provider: c.provider, name: c.name, model, base_url: null }, null));
+  await attempt(() => api.aiConnectionSave(
+    { id: c.id, provider: c.provider, name: c.name, model, base_url: null, sync_profile: c.sync?.profile ?? null }, null));
   return await attempt(() => api.aiStatus()) ?? status;
 }
 
@@ -71,14 +72,21 @@ async function useConnection(status: AiStatus, id: string): Promise<boolean> {
   return true;
 }
 
-type Draft = { provider: AiProviderId; name: string; model: string; base_url: string };
+type Draft = { provider: AiProviderId; name: string; model: string; base_url: string; sync: string };
+
+/** Where a connection syncs, for the list: "" when it stays on this device. */
+function syncLabel(status: AiStatus, c: AiConnection): string {
+  if (!c.sync) return "";
+  const name = status.sync_profiles.find(([id]) => id === c.sync!.profile)?.[1];
+  return name ? ` · syncs through "${name}"` : " · sync paused (its profile isn't synced)";
+}
 
 /** Add a connection (`existing` null) or change one. Resolves true if saved. */
 async function connectionDialog(status: AiStatus, existing: AiConnection | null, start?: Draft): Promise<boolean> {
   const first = status.providers[0];
   const d: Draft = start ?? (existing
-    ? { provider: existing.provider, name: existing.name, model: existing.model, base_url: existing.base_url ?? "" }
-    : { provider: first.id, name: "", model: first.models[0]?.[0] ?? "", base_url: "" });
+    ? { provider: existing.provider, name: existing.name, model: existing.model, base_url: existing.base_url ?? "", sync: existing.sync?.profile ?? "" }
+    : { provider: first.id, name: "", model: first.models[0]?.[0] ?? "", base_url: "", sync: "" });
   let prov: AiProvider = providerOf(status, d.provider);
 
   const service = h("select", { name: "provider", disabled: !!existing },
@@ -91,6 +99,20 @@ async function connectionDialog(status: AiStatus, existing: AiConnection | null,
   const suggestions = h("datalist", { id: listId });
   const model = h("input", { name: "model", list: listId, autocomplete: "off", spellcheck: false, value: d.model, required: true });
   const key = h("input", { name: "key", type: "password", autocomplete: "off", spellcheck: false });
+  // Syncing the key is opt-in, and only through a profile that already syncs (encrypted).
+  const syncChoices: [string, string][] = [["", "Keep on this device only"],
+    ...status.sync_profiles.map(([id, name]): [string, string] => [id, `Sync to my other devices through "${name}"`])];
+  if (d.sync && !status.sync_profiles.some(([id]) => id === d.sync)) syncChoices.push([d.sync, "Sync through a profile that no longer syncs"]);
+  const sync = h("select", { name: "sync" }, ...syncChoices.map(([id, label]) => h("option", { value: id, selected: id === d.sync }, label)));
+  const syncHelp = h("p", { class: "hint" });
+  const showSync = () => syncHelp.replaceChildren(sync.value
+    ? "The connection and its key go into that profile's sync folder, encrypted with its sync password like your planner data. " +
+      "Your devices that sync the profile add it to their own key store. Removing it later removes it there too."
+    : status.sync_profiles.length
+      ? "The key stays in this device's key store and never leaves it."
+      : "The key stays in this device's key store. To sync it to your other devices, turn on sync for a profile first.");
+  sync.addEventListener("change", showSync);
+  showSync();
   const keyLabel = h("span", {});
   const keyHelp = h("p", { class: "hint" });
   const load = existing
@@ -112,7 +134,7 @@ async function connectionDialog(status: AiStatus, existing: AiConnection | null,
     keyLabel.textContent = existing?.key_saved ? "API key (saved)" : prov.key_optional ? "API key (if the server needs one)" : "API key";
     key.placeholder = existing?.key_saved ? "Saved. Paste a new key to replace it." : prov.key_hint;
     keyHelp.replaceChildren(
-      `Kept in ${status.key_store}, on this device only: never in tend's files or synced data.`,
+      `Kept in ${status.key_store}, never in tend's files.`,
       ...(prov.key_url ? [" Get a key at ",
         h("button", { type: "button", class: "link", onclick: () => openLink(prov.key_url!) }, new URL(prov.key_url).host), "."] : []));
   };
@@ -133,6 +155,8 @@ async function connectionDialog(status: AiStatus, existing: AiConnection | null,
     suggestions,
     h("label", { class: "field" }, keyLabel, key),
     keyHelp,
+    status.sync_profiles.length || d.sync ? field("Other devices", sync) : null,
+    syncHelp,
     h("p", { class: "hint" }, "What you write, and the items the assistant looks up to answer, go to this service with your key."),
   ].filter(Boolean) as Node[], existing ? "Save" : "Add");
   if (!data) return false;
@@ -141,11 +165,13 @@ async function connectionDialog(status: AiStatus, existing: AiConnection | null,
     name: String(data.get("name") ?? "").trim(),
     model: String(data.get("model") ?? "").trim(),
     base_url: String(data.get("base_url") ?? "").trim(),
+    sync: String(data.get("sync") ?? ""),
   };
   const newKey = String(data.get("key") ?? "").trim();
   const saved = await attempt(() => api.aiConnectionSave({
     id: existing?.id ?? null, provider: values.provider, name: values.name, model: values.model,
     base_url: providerOf(status, values.provider).needs_base_url ? values.base_url : null,
+    sync_profile: values.sync || null,
   }, newKey || null));
   // Not saved (the message says why): open it again with what was typed, but never the key.
   if (saved === undefined) return connectionDialog(status, existing, values);
@@ -179,13 +205,16 @@ export async function assistantSetupDialog(): Promise<void> {
       h("label", { class: "radio" },
         h("input", { type: "radio", name: "active", value: c.id, checked: c.id === status.active }),
         h("span", {}, c.name,
-          h("small", {}, `${prov.label} · ${modelLabel(status, c)}${ready(status, c) ? "" : " · no key saved"}`))),
+          h("small", {}, `${prov.label} · ${modelLabel(status, c)}${ready(status, c) ? "" : " · no key saved"}${syncLabel(status, c)}`))),
       h("div", { class: "row" },
         h("button", { type: "button", class: "ghost", "aria-label": `Edit ${c.name}`,
           onclick: (e: Event) => then(e, () => connectionDialog(status, c)) }, "Edit…"),
         h("button", { type: "button", class: "ghost danger", "aria-label": `Remove ${c.name}`,
           onclick: (e: Event) => then(e, async () => {
-            if (!await confirmDialog(`Remove "${c.name}"?`, "Its key is deleted from this device. Your other connections stay.", "Remove")) return;
+            const where = c.sync
+              ? "Its key is deleted from this device, and from your other devices that sync it, the next time they sync."
+              : "Its key is deleted from this device.";
+            if (!await confirmDialog(`Remove "${c.name}"?`, `${where} Your other connections stay.`, "Remove")) return;
             if (await attempt(() => api.aiConnectionRemove(c.id)) !== undefined && c.id === status.active) forget();
           }) }, "Remove")));
   });
@@ -199,7 +228,8 @@ export async function assistantSetupDialog(): Promise<void> {
       : h("p", {}, "No connections yet."),
     h("button", { type: "button", class: status.connections.length ? "ghost" : "primary",
       onclick: (e: Event) => then(e, () => connectionDialog(status, null)) }, "Add connection…"),
-    h("p", { class: "hint" }, `Keys are kept in ${status.key_store}, on this device only, never in tend's files or synced data.`),
+    h("p", { class: "hint" }, `Keys are kept in ${status.key_store}. A key leaves this device only if you choose to sync that connection, ` +
+      "and then only inside a synced profile's encrypted sync folder."),
     p ? h("label", { class: "check" }, shared, h("span", {}, `Let the assistant see "${p.name}"`)) : null,
     h("p", { class: "hint" },
       "Nothing is sent until you write to the assistant. Then your message, and the items it looks up to answer, go to the service " +
