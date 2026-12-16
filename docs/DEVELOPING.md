@@ -182,6 +182,25 @@ session early drops the notice. Breaks don't count as time spent. Focus,
 short and long break lengths and how many sessions come before a long break
 are kept per device (`localStorage`, key `tend.focus`).
 
+### Insights
+
+`Store::stats(from, to)` (`stats.rs`) counts, for each local day in the range
+(at most 400 days): completions, tracked and focus seconds, and habit due days
+kept. It also gives where the time went (top ten tasks), completions by tag,
+and each habit's due and kept days. Time running past midnight is split
+between the days; breaks are left out. A habit's days count from the day it
+was made (or first logged), and today only once it's done, so a new habit
+doesn't start with a row of misses. Everything is a plain count: there is no
+score.
+
+The Insights view asks for the range and the one before it (two calls) and
+groups days by week for 12 weeks and by month for 12 months. Charts are plain
+HTML and CSS (no chart library): each has a tooltip on hover, arrow keys on
+the focused chart, and a table view. Series colors (`--series-1`, `--series-2`)
+were checked for color-blind separation against both backgrounds. Which
+widgets show, their order and the range are kept per device and profile
+(`localStorage`, key `tend.dashboard.<profile id>`).
+
 ## Reminders
 
 `tend-core`'s `due_reminders` decides what is due; `src-tauri/src/reminders.rs`
@@ -301,7 +320,7 @@ Tools: `list_profiles`, `agenda`, `list_tasks` (optionally through a saved `filt
 `log_habit`, `create_habit`, `get_timer`, `start_timer`, `stop_timer`,
 `list_time_entries`, `log_time`, `list_goals`, `create_goal`,
 `link_to_goal`, `complete_milestone`, `list_notes`, `read_note`,
-`create_note`, `update_note` (replace or append). Every tool takes an optional
+`create_note`, `update_note` (replace or append), `get_stats`. Every tool takes an optional
 `profile` (name or id) and defaults to the profile open in the app.
 
 Only profiles with "Let Claude see this profile" are visible; others act as

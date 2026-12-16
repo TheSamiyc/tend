@@ -431,6 +431,23 @@ impl Server {
                 let (_, st) = self.profile(args)?;
                 Ok(serde_json::to_value(st.stop_timer().map_err(s)?).map_err(s)?)
             }
+            "get_stats" => {
+                let (_, st) = self.profile(args)?;
+                let today = chrono::Local::now().date_naive();
+                let to = match str_arg(args, "to") {
+                    Some(t) => t.to_string(),
+                    None => (today + chrono::Duration::days(1)).format("%Y-%m-%d").to_string(),
+                };
+                let from = match str_arg(args, "from") {
+                    Some(f) => f.to_string(),
+                    None => {
+                        let d = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
+                            .map_err(|_| format!("bad date: {to}"))?;
+                        (d - chrono::Duration::days(7)).format("%Y-%m-%d").to_string()
+                    }
+                };
+                Ok(serde_json::to_value(st.stats(&from, &to).map_err(s)?).map_err(s)?)
+            }
             "list_time_entries" => {
                 let (_, st) = self.profile(args)?;
                 let from = str_arg(args, "from")
@@ -991,6 +1008,18 @@ pub fn definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "get_stats",
+            "Get stats",
+            "What got done over local days from (inclusive) to (exclusive): tasks completed, time tracked and in focus (seconds), focus sessions, habits due and done, per day and in total, plus where the time went and completions by tag. Counts only, no score.",
+            json!({
+                "from": { "type": "string", "description": "YYYY-MM-DD. Defaults to 7 days before to." },
+                "to": { "type": "string", "description": "YYYY-MM-DD, not included. Defaults to tomorrow (so today is the last day)." },
+            }),
+            &[],
+            true,
+            false,
+        ),
+        tool(
             "list_time_entries",
             "List time spent",
             "Time entries overlapping local days from (inclusive) to (exclusive), with total minutes (breaks left out). Times are UTC.",
@@ -1106,7 +1135,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert!(srv.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let tools = srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 33);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 34);
         let bad = srv.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "nope"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
     }
@@ -1184,6 +1213,10 @@ mod tests {
         );
         let day = ok(&srv, "list_time_entries", json!({"from": "2026-01-05"}));
         assert_eq!((day["entries"].as_array().unwrap().len(), day["total_minutes"].clone()), (1, json!(40)));
+        let stats = ok(&srv, "get_stats", json!({"from": "2026-01-05", "to": "2026-01-06"}));
+        assert_eq!((stats["tracked"].clone(), stats["days"].as_array().unwrap().len()), (json!(2400), 1));
+        assert_eq!(ok(&srv, "get_stats", json!({}))["days"].as_array().unwrap().len(), 7);
+        assert_eq!(call(&srv, "get_stats", json!({"from": "2026-01-06", "to": "2026-01-05"}))["isError"], true);
         assert_eq!(call(&srv, "use_template", json!({"template": "Packing"}))["isError"], true);
         assert_eq!(ok(&srv, "search", json!({"query": "errands"}))["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&srv, "complete_task", json!({"id": id}))["completed"], true);

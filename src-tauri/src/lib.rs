@@ -217,6 +217,12 @@ fn goal_statuses(state: State<AppState>, include_done: bool) -> Res<Vec<tend_cor
     state.store.lock().unwrap().goal_statuses(include_done)
 }
 
+/// Counts for the dashboard over local days `[from, to)`.
+#[tauri::command]
+fn stats(state: State<AppState>, from: String, to: String) -> Res<tend_core::Stats> {
+    state.store.lock().unwrap().stats(&from, &to)
+}
+
 #[tauri::command]
 fn goal_status(state: State<AppState>, id: String) -> Res<tend_core::GoalStatus> {
     state.store.lock().unwrap().goal_status(&id)
@@ -995,6 +1001,7 @@ pub fn run() {
             note_update,
             note_delete,
             note_restore,
+            stats,
             timer_running,
             timer_start,
             timer_stop,

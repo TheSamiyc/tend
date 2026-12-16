@@ -11,6 +11,7 @@ import { renderHabits } from "./habits";
 import { renderGoal, renderGoals } from "./goals";
 import { renderNote, renderNotes } from "./notes";
 import { loadRunning, renderTime, timerBar } from "./timer";
+import { renderInsights } from "./insights";
 import { startUpdateChecks, updatesSection } from "./updates";
 import { icon } from "./icons";
 import { applyAccent, DEFAULT_COLOR } from "./theme";
@@ -18,7 +19,7 @@ import { loadRecentReminders, loadReminderDefaults, recentReminders, remindersDi
 
 export type View =
   | { kind: "tasks"; filter: TaskFilter } | { kind: "calendar" } | { kind: "habits" } | { kind: "time" }
-  | { kind: "goals" } | { kind: "goal"; id: string } | { kind: "notes" } | { kind: "note"; id: string }
+  | { kind: "goals" } | { kind: "goal"; id: string } | { kind: "notes" } | { kind: "note"; id: string } | { kind: "insights" }
   | { kind: "addon"; id: string };
 
 const state: {
@@ -101,6 +102,11 @@ function go(view: View) {
   state.view = view;
   state.navOpen = false;
   render();
+}
+
+/** The open profile's id, for settings kept on this device per profile. */
+export function profileId(): string {
+  return state.profiles?.active ?? "";
 }
 
 function activeProfile(): Profile | undefined {
@@ -321,6 +327,7 @@ function sidebar(): HTMLElement {
       nav("Goals", v.kind === "goals" || v.kind === "goal", () => go({ kind: "goals" })),
       nav("Notes", v.kind === "notes" || v.kind === "note", () => go({ kind: "notes" })),
       nav("Time", v.kind === "time", () => go({ kind: "time" })),
+      nav("Insights", v.kind === "insights", () => go({ kind: "insights" })),
       nav("Reminders", false, () => {
         // On a phone, the menu closes behind it.
         state.navOpen = false;
@@ -383,6 +390,7 @@ async function render() {
   if (v.kind === "calendar") await renderCalendar(main);
   else if (v.kind === "habits") await renderHabits(main);
   else if (v.kind === "time") await renderTime(main);
+  else if (v.kind === "insights") await renderInsights(main);
   else if (v.kind === "goals") await renderGoals(main);
   else if (v.kind === "goal") await renderGoal(main, v.id);
   else if (v.kind === "notes") await renderNotes(main);

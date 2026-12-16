@@ -294,6 +294,33 @@
       r.end = iso(new Date());
       return withSeconds(r);
     },
+    stats: ({ from, to }) => {
+      // Made-up but steady numbers from each date, so screenshots don't change.
+      const days = [];
+      for (let d = new Date(`${from}T00:00`); d < new Date(`${to}T00:00`); d.setDate(d.getDate() + 1)) {
+        const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        const seed = (d.getDate() * 7 + d.getMonth() * 3) % 11;
+        const future = date > ymd;
+        days.push(window.__emptyStats || future
+          ? { date, tasks_done: 0, tracked: 0, focus: 0, habits_due: 0, habits_done: 0 }
+          : { date, tasks_done: seed % 6, tracked: (seed % 4) * 1500, focus: (seed % 3) * 1500, habits_due: 2, habits_done: seed % 3 ? 2 : 1 });
+      }
+      const sum = (k) => days.reduce((n, x) => n + x[k], 0);
+      const empty = !!window.__emptyStats;
+      return {
+        from, to, days, tasks_done: sum("tasks_done"), tracked: sum("tracked"), focus: sum("focus"),
+        focus_sessions: Math.floor(sum("focus") / 1500),
+        top_tasks: empty ? [] : [
+          { task_id: "t1", title: "Water plants", seconds: Math.round(sum("tracked") * 0.6) },
+          { task_id: null, title: "", seconds: Math.round(sum("tracked") * 0.4) + sum("focus") },
+        ].sort((a, b) => b.seconds - a.seconds),
+        tags: empty ? [] : [{ tag: "home", done: Math.ceil(sum("tasks_done") / 2) }, { tag: "work", done: Math.floor(sum("tasks_done") / 3) }],
+        habits: empty ? [] : [
+          { habit_id: "h1", name: "Drink water", color: null, due: days.length, done: Math.round(sum("habits_done") / 2) },
+          { habit_id: "h2", name: "Stretch", color: null, due: days.length, done: sum("habits_done") - Math.round(sum("habits_done") / 2) },
+        ],
+      };
+    },
     time_entries: ({ from, to }) => {
       settle();
       const day = (s) => { const d = new Date(s); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };

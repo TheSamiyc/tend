@@ -1029,6 +1029,64 @@ test("A goal's page lists its notes and starts new ones about it", async () => {
   assert(errors.length === 0, errors.join("; "));
 });
 
+test("Insights count what got done, by range, with a tooltip and a table", async () => {
+  const { page, errors } = await open();
+  await page.getByRole("button", { name: "Insights", exact: true }).click();
+  const tile = (label) => page.locator(".tile", { hasText: label }).locator(".tile-value").textContent();
+  await page.locator(".tile").first().waitFor();
+  // The last 7 days, ending today, and the 7 days before.
+  const asked = (await calls(page, "stats")).map((c) => c.args);
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  assert(asked[0].from === day(-6) && asked[0].to === day(1), JSON.stringify(asked[0]));
+  assert(asked[1].from === day(-13) && asked[1].to === day(-6), JSON.stringify(asked[1]));
+  const stats = await page.evaluate((a) => window.__TAURI_INTERNALS__.invoke("stats", a), asked[0]);
+  assert((await tile("Tasks done")) === String(stats.tasks_done), "tasks done total");
+  const card = page.getByRole("region", { name: "Tasks done" });
+  assert((await card.locator(".col").count()) === 7, "a column a day");
+  // Arrow keys (and hover) read a column.
+  const plot = card.locator(".plot");
+  await plot.focus();
+  const tip = card.locator(".chart-tip");
+  await tip.getByText(`Tasks done: ${stats.days[6].tasks_done}`).waitFor();
+  await plot.press("Home");
+  await tip.getByText(`Tasks done: ${stats.days[0].tasks_done}`).waitFor();
+  await card.getByText("Show as table").click();
+  assert((await card.locator("tbody tr").count()) === 7, "table rows");
+  const time = page.getByRole("region", { name: "Time" });
+  await time.locator(".legend").getByText("Focus").waitFor();
+  await page.getByRole("region", { name: "Habits" }).getByText("Drink water").waitFor();
+  await page.getByRole("region", { name: "Where the time went" }).getByText("No task").waitFor();
+  await page.getByRole("region", { name: "Done by tag" }).getByText("#home").waitFor();
+  await page.getByRole("region", { name: "Goals" }).getByRole("button", { name: "Run a 10k" }).click();
+  await page.getByRole("heading", { name: "Run a 10k" }).waitFor();
+  // The range is remembered, and a year is shown by month.
+  await page.getByRole("button", { name: "Insights", exact: true }).click();
+  await page.getByRole("button", { name: "12 months" }).click();
+  await page.getByRole("button", { name: "12 months", pressed: true }).waitFor();
+  await page.locator(".sidebar").getByRole("button", { name: "Today" }).click();
+  await page.getByRole("button", { name: "Insights", exact: true }).click();
+  await page.getByRole("button", { name: "12 months", pressed: true }).waitFor();
+  assert((await page.getByRole("region", { name: "Tasks done" }).locator(".col").count()) === 12, "a column a month");
+  assert(errors.length === 0, errors.join("\n"));
+});
+
+test("Insights can be customized, and say when there's nothing yet", async () => {
+  const { page, errors } = await openWith(() => { window.__emptyStats = true; });
+  await page.getByRole("button", { name: "Insights", exact: true }).click();
+  await page.getByText("Nothing to count in this range yet.").waitFor();
+  await page.getByRole("button", { name: "Customize…" }).click();
+  const dlg = page.locator("dialog[open]");
+  await dlg.getByLabel("Totals", { exact: true }).uncheck();
+  await dlg.getByRole("button", { name: "Move Goals up" }).click();
+  await dlg.getByRole("button", { name: "Save" }).click();
+  await page.locator(".tile").first().waitFor({ state: "detached" });
+  const titles = await page.locator(".chart-card h2").allTextContents();
+  assert(titles.indexOf("Goals") < titles.indexOf("Done by tag"), titles.join(", "));
+  const saved = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("tend.dashboard.")));
+  assert(saved.length === 1 && saved[0] !== "tend.dashboard.", saved.join(","));
+  assert(errors.length === 0, errors.join("\n"));
+});
+
 for (const scheme of ["light", "dark"]) {
   test(`Main views pass an accessibility check (${scheme})`, async () => {
     // No motion: a dialog checked while it fades in would fail on contrast.
@@ -1073,6 +1131,10 @@ for (const scheme of ["light", "dark"]) {
     await page.getByRole("button", { name: "Edit" }).click();
     await page.locator(".note-editor").waitFor();
     await check("note editor");
+    await page.getByRole("button", { name: "Insights", exact: true }).click();
+    await page.locator(".tile").first().waitFor();
+    await page.getByText("Show as table").first().click();
+    await check("insights");
     await page.getByRole("button", { name: "Time", exact: true }).click();
     await page.locator(".time-entry").first().waitFor();
     await check("time");
@@ -1177,6 +1239,13 @@ test("On a phone every control is big enough to tap", async () => {
   await page.getByRole("button", { name: "Edit" }).click();
   await page.locator(".note-editor").waitFor();
   problems.push(...await small("note editor"));
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Insights", exact: true }).click();
+  await page.locator(".tile").first().waitFor();
+  problems.push(...await small("insights"));
+  await page.getByRole("button", { name: "Customize…" }).click();
+  problems.push(...await small("customize insights"));
+  await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Time", exact: true }).click();
   await page.locator(".time-entry").first().waitFor();
