@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, Goal, List, Profile, ProfilesView, SavedFilter, SyncError } from "./api";
-import { announce, attempt, chooseDialog, closeDialogOf, confirmDialog, dialog, field, h, isPhone, keepFocus, toast } from "./dom";
+import { announce, attempt, chooseDialog, closeDialogOf, confirmDialog, dialog, field, h, isPhone, keepFocus, motionOK, play, toast } from "./dom";
 import { disableSync, enableSync, joinSync, lastSynced, syncDetails } from "./sync";
 import { restart, safeMode, safeReason, startFinished } from "./safemode";
 import { addonViews, notifyAddons, showAddon, stopAllAddons, syncAddons } from "./addons";
@@ -16,7 +16,7 @@ import { Command, openCommandBar, registerCommands } from "./commands";
 import { renderInsights } from "./insights";
 import { assistantSetupDialog, renderAssistant } from "./assistant";
 import { startUpdateChecks, updatesSection } from "./updates";
-import { icon } from "./icons";
+import { hasIcon, icon } from "./icons";
 import { DEFAULT_COLOR } from "./theme";
 import { apply as applyLook, chooseTheme, currentLook, endGesture, flushAppearance, installedThemes, loadAppearance, setProfileColor, updateAppearance } from "./appearance";
 import { renderAppearance } from "./appearance-page";
@@ -121,10 +121,27 @@ export function openView(view: View) {
 
 function go(view: View) {
   state.view = view;
-  state.navOpen = false;
   viewChanged = true;
+  if (state.navOpen) closeNav();
+  else render();
+}
+
+/** Open or close the phone's menu, sliding it in and out. */
+function toggleNav() {
+  if (state.navOpen) { closeNav(); return; }
+  state.navOpen = true;
+  navOpening = true;
   render();
 }
+
+async function closeNav() {
+  await Promise.all([play(app.querySelector(".sidebar.open"), "closing", 180), play(app.querySelector(".scrim"), "closing", 180)]);
+  state.navOpen = false;
+  render();
+}
+
+/** The menu was just opened: the next render slides it in. */
+let navOpening = false;
 
 /** The next render shows another view: say its name to screen readers. */
 let viewChanged = false;
@@ -316,8 +333,9 @@ function sidebar(): HTMLElement {
     v.kind === "tasks" && v.filter.kind === kind &&
     (id === undefined || ((v.filter.kind === "list" || v.filter.kind === "filter") && v.filter.id === id) ||
       (v.filter.kind === "tag" && v.filter.tag === id));
-  const nav = (label: string, active: boolean, onclick: () => void, extra?: Node) =>
-    h("button", { class: `nav-item${active ? " active" : ""}`, "aria-current": active ? "page" : null, onclick }, h("span", {}, label), extra ?? null);
+  const nav = (label: string, active: boolean, onclick: () => void, extra?: Node, glyph?: string) =>
+    h("button", { class: `nav-item${active ? " active" : ""}`, "aria-current": active ? "page" : null, onclick },
+      h("span", { class: "nav-label" }, glyph && hasIcon(glyph) ? icon(glyph) : null, h("span", {}, label)), extra ?? null);
 
   const switcher = h("select", {
     class: "profile-select",
@@ -397,7 +415,7 @@ function sidebar(): HTMLElement {
       ? h("p", { class: "sync-error", title: state.syncErrors.map((e) => `${e.profile}: ${e.message}`).join("\n") },
           `⚠ Sync problem: ${state.syncErrors[0].profile}`)
       : null,
-    nav("Settings", v.kind === "appearance", settingsDialog),
+    nav("Settings", v.kind === "appearance", settingsDialog, undefined, "settings"),
   );
 }
 
@@ -448,10 +466,10 @@ async function changeNav(fn: (n: NavLayout) => NavLayout) {
   await render();
 }
 
-function viewsNav(nav: (label: string, active: boolean, onclick: () => void, extra?: Node) => HTMLElement): HTMLElement {
+function viewsNav(nav: (label: string, active: boolean, onclick: () => void, extra?: Node, glyph?: string) => HTMLElement): HTMLElement {
   const views = orderedViews();
   if (!isEditing()) {
-    return h("nav", { "aria-label": "Views" }, ...views.filter((e) => !e.hidden).map((e) => nav(e.name, e.active(), e.open, e.extra?.())));
+    return h("nav", { "aria-label": "Views" }, ...views.filter((e) => !e.hidden).map((e) => nav(e.name, e.active(), e.open, e.extra?.(), e.id)));
   }
   const ids = views.map((e) => e.id);
   const move = (id: string, by: number) => changeNav((n) => {
@@ -566,9 +584,9 @@ function bottomNav(): HTMLElement {
   const chosen = bottomBar(DEFAULT_BOTTOM).map((id) => views.find((e) => e.id === id)).filter((e): e is typeof views[number] => !!e);
   return h("nav", { class: "bottom-bar", "aria-label": "Main views" },
     ...chosen.map((e) => h("button", { type: "button", class: `bottom-item${e.active() ? " active" : ""}`, "aria-current": e.active() ? "page" : null, onclick: e.open },
-      h("span", {}, e.name))),
-    h("button", { type: "button", class: "bottom-item", "aria-expanded": String(state.navOpen), onclick: () => { state.navOpen = !state.navOpen; render(); } },
-      icon("menu"), h("span", { class: "visually-hidden" }, "More")));
+      hasIcon(e.id) ? icon(e.id) : null, h("span", { class: "bottom-label" }, e.name))),
+    h("button", { type: "button", class: "bottom-item", "aria-expanded": String(state.navOpen), onclick: toggleNav },
+      icon("menu"), h("span", { class: "bottom-label" }, "More")));
 }
 
 export const DEFAULT_BOTTOM = ["dashboard", "today", "calendar", "habits"];
@@ -587,21 +605,70 @@ export async function resetLayout() {
   if (!isEditing()) toast("The layout is back to how it started.", { label: "Undo", run: () => restoreLayout(before).then(refresh) });
 }
 
+/** Places that scroll, kept where they were when the same view redraws. */
+const SCROLLERS = "main, .sidebar, .grid-scroll, .agenda, .claude-log";
+
+interface ViewTransition { updateCallbackDone: Promise<void>; ready: Promise<void>; finished: Promise<void> }
+type ViewTransitionDoc = Document & { startViewTransition?: (update: () => Promise<void>) => ViewTransition };
+
+/**
+ * Redraw everything. The old frame stays on screen until the new one is
+ * built (a view transition), so a redraw never flashes an empty page. Showing
+ * another view fades it in; any other redraw swaps in place, scroll kept.
+ */
 async function render() {
   if (!state.profiles) return;
+  const newView = viewChanged;
+  const scrolls = newView ? [] : scrollPlaces().filter(([, el]) => el.scrollTop > 0).map(([key, el]) => [key, el.scrollTop] as const);
+  const update = async () => {
+    await draw();
+    if (!scrolls.length) return;
+    const restore = () => {
+      const now = new Map(scrollPlaces());
+      for (const [key, top] of scrolls) { const el = now.get(key); if (el) el.scrollTop = top; }
+    };
+    restore();
+    // The calendar scrolls its day grid to the morning on the next frame: put it back after that.
+    requestAnimationFrame(restore);
+  };
+  const doc = document as ViewTransitionDoc;
+  if (!doc.startViewTransition || !motionOK() || document.querySelector("dialog[open]")) return update();
+  document.documentElement.dataset.transition = newView ? "view" : "redraw";
+  const t = doc.startViewTransition(update);
+  // A quicker redraw skips this one's animation: not an error.
+  t.ready.catch(() => {});
+  t.finished.catch(() => {});
+  await t.updateCallbackDone;
+}
+
+/** Every place that scrolls, named by its tag, class and place among its kind. */
+function scrollPlaces(): [string, HTMLElement][] {
+  const seen = new Map<string, number>();
+  return [...app.querySelectorAll<HTMLElement>(SCROLLERS)].map((el) => {
+    const kind = `${el.tagName}.${el.classList[0] ?? ""}`;
+    const n = seen.get(kind) ?? 0;
+    seen.set(kind, n + 1);
+    return [`${kind}#${n}`, el];
+  });
+}
+
+async function draw() {
   // The keyboard stays on the same control across the redraw.
   const restoreFocus = keepFocus();
   const wasIn = document.activeElement?.closest("main, .sidebar");
+  const opening = navOpening;
+  navOpening = false;
   const main = h("main", { id: "main", tabindex: -1 });
   const skip = h("a", { class: "skip-link", href: "#main", onclick: (e: Event) => { e.preventDefault(); main.focus(); } }, "Skip to main content");
-  const menu = h("button", { class: "icon menu-toggle", "aria-label": "Menu", onclick: () => { state.navOpen = !state.navOpen; render(); } }, icon("menu"));
-  const scrim = state.navOpen ? h("div", { class: "scrim", onclick: () => { state.navOpen = false; render(); } }) : null;
+  const menu = h("button", { class: "icon menu-toggle", "aria-label": "Menu", onclick: toggleNav }, icon("menu"));
+  const scrim = state.navOpen ? h("div", { class: `scrim${opening ? " opening" : ""}`, onclick: () => closeNav() }) : null;
   app.replaceChildren(skip, sidebar(), scrim ?? "",
     h("div", { class: "content" }, h("div", { class: "topbar" }, menu, h("span", { class: "spacer" }), pencil()),
       safeBanner(),
       state.view.kind === "time" ? null : timerBar(), main),
     bottomNav(),
     editBar(() => resetDialog()) ?? "");
+  if (opening) app.querySelector(".sidebar")?.classList.add("opening");
   setProfileColor(activeProfile()?.color ?? DEFAULT_COLOR);
   const v = state.view;
   showAddon(v.kind === "addon" ? v.id : null);

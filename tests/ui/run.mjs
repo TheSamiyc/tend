@@ -31,6 +31,11 @@ await new Promise((ok, fail) => {
 });
 
 const browser = await chromium.launch();
+// Tests act the moment the page changes, so they run with reduced motion: a
+// redraw then lands at once instead of inside a view transition. The motion
+// test below turns motion back on.
+const plainNewPage = browser.newPage.bind(browser);
+browser.newPage = (options = {}) => plainNewPage({ reducedMotion: "reduce", ...options });
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
@@ -2747,6 +2752,34 @@ test("tend starts in safe mode by itself after starts that didn't finish", async
   await page.getByRole("heading", { name: "Dashboard" }).waitFor();
   assert(await page.locator(".safe-banner").count() === 0, "normal start");
   assert(errors.length === 0, errors.join("; "));
+});
+
+test("With motion on, redraws keep the page and its scroll, views fade in, and a done task folds away", async () => {
+  const { page, errors } = await open([], { reducedMotion: "no-preference", viewport: { width: 1280, height: 500 } });
+  assert(await page.evaluate(() => "startViewTransition" in document), "this Chromium has view transitions");
+  // Another view: shown through a view transition.
+  await page.locator(".sidebar nav .nav-item", { hasText: /^Calendar$/ }).click();
+  await page.getByRole("heading", { name: /December|January|\d{4}/ }).first().waitFor();
+  assert(await page.evaluate(() => document.documentElement.dataset.transition) === "view", "a new view fades in");
+  // The same view redrawn: the day grid stays where it was scrolled to.
+  await page.getByRole("button", { name: "Week" }).click();
+  await page.locator(".grid-scroll").waitFor();
+  await page.waitForTimeout(100);
+  const top = await page.evaluate(() => { const g = document.querySelector(".grid-scroll"); g.scrollTop = 600; return g.scrollTop; });
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.waitForTimeout(300);
+  assert(await page.evaluate(() => document.documentElement.dataset.transition) === "redraw", "a redraw swaps in place");
+  const after = await page.evaluate(() => document.querySelector(".grid-scroll").scrollTop);
+  assert(Math.abs(after - top) < 2, `scroll kept: ${top} then ${after}`);
+  // Completing a task: the row folds away before the list redraws.
+  await page.locator(".sidebar nav .nav-item", { hasText: /^Today$/ }).click();
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  await page.getByRole("checkbox", { name: "Complete Water plants" }).click();
+  await page.locator(".task.leaving").waitFor();
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "task_complete"));
+  await page.waitForFunction(() => !document.querySelector(".task.leaving"));
+  assert(errors.length === 0, errors.join("; "));
+  await page.close();
 });
 
 let failed = 0;

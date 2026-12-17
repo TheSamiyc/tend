@@ -9,7 +9,7 @@
 import { api, type GoalStatus, type HabitStatus, type Note, type Occurrence, type Task, type TimeEntry } from "./api";
 import {
   addDays, announce, attempt, chooseDialog, closeDialogOf, dialog, field, friendlyDue, h, isOverdue, parseLocal,
-  startOfDay, startOfWeek, toast, uid, ymd,
+  play, startOfDay, startOfWeek, toast, uid, ymd,
 } from "./dom";
 import { addonRunning, addonWidgetFrame, addonWidgets, onAddonWidgets } from "./addons";
 import { editEvent, showCalendarDay } from "./calendar";
@@ -548,8 +548,10 @@ registerWidget<{ tasks: Task[]; total: number }>({
     const n = limit(ctx.size);
     return h("div", {},
       h("ul", { class: "widget-list" }, ...tasks.slice(0, n).map((t) => h("li", { class: "widget-task" },
-        h("label", { class: "widget-check" }, h("input", { type: "checkbox", "aria-label": `Complete ${t.title}`, onchange: async () => {
-          if ((await attempt(() => api.taskComplete(t.id))) === undefined) return;
+        h("label", { class: "widget-check" }, h("input", { type: "checkbox", "aria-label": `Complete ${t.title}`, onchange: async (e: Event) => {
+          const row = (e.target as HTMLElement).closest("li");
+          const [ok] = await Promise.all([attempt(() => api.taskComplete(t.id)), play(row, "completing leaving", 360)]);
+          if (ok === undefined) { row?.classList.remove("completing", "leaving"); return; }
           toast(`Completed "${t.title}".`, { label: "Undo", run: () => attempt(() => api.taskReopen(t.id)).then(refresh) });
           await refresh();
         } })),
