@@ -27,11 +27,29 @@ const PATHS = {
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
   // Appearance: a palette-like circle split in half.
   palette: "M12 3a9 9 0 1 0 0 18zM12 3a9 9 0 0 1 0 18",
+  // The views, for the sidebar and the phone's bottom bar.
+  dashboard: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
+  today: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12l2.5 2.5 4.5-5",
+  upcoming: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10.5 8l4 4-4 4",
+  all: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
+  calendar: "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5",
+  habits: "M5 12a7 7 0 0 1 12.5-4.3M19 4v4h-4M19 12a7 7 0 0 1-12.5 4.3M5 20v-4h4",
+  goals: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 12h.01",
+  notes: "M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5",
+  time: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
+  insights: "M5 20v-8M12 20V5M19 20v-5",
+  assistant: "M11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8zM18 15v5M15.5 17.5h5",
+  reminders: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20.5a2 2 0 0 0 4 0",
 } as const;
 
 export type IconName = keyof typeof PATHS;
 
 const NS = "http://www.w3.org/2000/svg";
+
+/** Whether `name` is one of tend's icons (a view id, say). */
+export function hasIcon(name: string): name is IconName {
+  return Object.hasOwn(PATHS, name);
+}
 
 /** An icon. Decorative: label the button around it. */
 export function icon(name: IconName): SVGSVGElement {

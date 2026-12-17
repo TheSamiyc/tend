@@ -313,3 +313,18 @@ export function announce(text: string) {
   announcer.textContent = "";
   setTimeout(() => { if (announcer) announcer.textContent = text; }, 50);
 }
+
+/** False when the system asks for reduced motion: then nothing animates. */
+export function motionOK(): boolean {
+  return !matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * Add the classes in `cls` to `el` and wait while its CSS animation plays (`ms`, about
+ * --duration). Resolves at once without motion or without an element.
+ */
+export function play(el: Element | null | undefined, cls: string, ms = 220): Promise<void> {
+  if (!el || !motionOK()) return Promise.resolve();
+  el.classList.add(...cls.split(" "));
+  return new Promise((ok) => setTimeout(ok, ms));
+}

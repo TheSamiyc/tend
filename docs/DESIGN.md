@@ -42,8 +42,15 @@ spacing.
   key alternative. Actions people look for go in the command bar: register them
   with `registerCommands(source, () => commands)` from `src/commands.ts`.
 - See [ACCESSIBILITY.md](ACCESSIBILITY.md) for what is tested and what is not.
-- **Motion is short and optional.** Transitions are 160ms. All motion stops
-  when the system asks for reduced motion.
+- **Motion is short and optional.** Hovers and changes take 160ms; things
+  that travel (another view, the phone's menu, dialogs) take 240ms. All motion
+  stops when the system asks for reduced motion.
+- **Redraws are smooth.** `render()` runs inside a view transition, so the old
+  frame stays up until the new one is built: no blank flash. Showing another
+  view fades it in; any other redraw swaps in place and keeps every scroll
+  position. Since views are rebuilt on each redraw, use CSS transitions for
+  state changes and keep keyframe animations for one-off moments (a class
+  added with `play()` from `src/dom.ts`), or they replay on every redraw.
 - **Windows contrast themes work.** Under `forced-colors`, selected items use
   the system's highlight colors.
 
@@ -105,7 +112,8 @@ the number: each one moves with the person's settings.
   and `--control-size` (32px at 14px text, more with larger text or Roomy).
   `--icon` is 18px (20px on touch) and grows with the text. `--sidebar-width`
   is 240px.
-- Motion: `--duration` 160ms and `--ease`.
+- Motion: `--duration` 160ms, `--duration-slow` 240ms, `--ease` (entering,
+  changing) and `--ease-out` (leaving).
 
 ## Components
 

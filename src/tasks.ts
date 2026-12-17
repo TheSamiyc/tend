@@ -1,7 +1,7 @@
 import { api, BulkTaskChange, CalEvent, Note, emptyQuery, Task, TaskQuery, TaskSort, taskToInput } from "./api";
 import {
   addDays, attempt, closeDialogOf, confirmDialog, dialog, field, formatDuration, friendlyDue, h, isOverdue, parseDuration,
-  repeatLabel, repeatSelect, startOfDay, toast, ymd,
+  play, repeatLabel, repeatSelect, startOfDay, toast, ymd,
 } from "./dom";
 import { lists, refresh, savedFilters } from "./main";
 import { filterDialog, sortSelect } from "./filters";
@@ -214,8 +214,14 @@ function taskRow(t: Task, children: Task[]): HTMLElement {
       type: "checkbox",
       checked: done,
       "aria-label": `Complete ${t.title}`,
-      onchange: async () => {
-        await attempt(() => (done ? api.taskReopen(t.id) : api.taskComplete(t.id)));
+      onchange: async (e: Event) => {
+        // Completing: the box ticks and the title is struck through, then the
+        // row folds away (unless completed tasks are shown) before the list redraws.
+        const row = (e.target as HTMLElement).closest(".task");
+        await Promise.all([
+          attempt(() => (done ? api.taskReopen(t.id) : api.taskComplete(t.id))),
+          done ? null : play(row, showCompleted ? "completing" : "completing leaving", showCompleted ? 200 : 360),
+        ]);
         await refresh();
       },
     });
